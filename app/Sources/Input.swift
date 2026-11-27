@@ -1,11 +1,13 @@
 import AppKit
+import Carbon
 import IOKit.hid
 
 /// Optional mouse and keyboard tweaks. All are off by default.
 /// - Mouse wheel scrolls the classic (Windows) way while the trackpad keeps natural scrolling.
 /// - Mouse side buttons 4/5 run a chosen action.
 /// - External keyboards: Ctrl→Command, Win→Option, Alt→Control (via hidutil, built-in keyboard untouched).
-/// - Alt+Tab (Alt is Control after the remap) opens the app switcher like Command+Tab.
+/// - Alt+Tab opens the macOS app switcher with native Alt or with the optional external-keyboard remap.
+/// - Alt+Space opens Spotlight using the same Alt mapping.
 /// Everything except the key remap needs the Accessibility permission, asked for only when one is turned on.
 final class InputTweaks: NSObject {
     enum SideAction: String, CaseIterable {
@@ -26,15 +28,20 @@ final class InputTweaks: NSObject {
     private let settings = UserDefaults.standard
     private var tap: CFMachPort?
     private var tapSource: CFRunLoopSource?
+    private var tapLoop: CFRunLoop?
     private var hid: IOHIDManager?
-    private var switching = false   // Command is being held on the user's behalf for the app switcher
+    private let switchLock = NSLock()
+    private var switchModifier: CGEventFlags? // Command is being held on the user's behalf
+    private var spotlightSpaceHeld = false
     private var permissionTimer: Timer?
 
     var mouseClassic: Bool { settings.bool(forKey: "input.mouseClassic") }
     var keyRemap: Bool { settings.bool(forKey: "input.keyRemap") }
     var altTab: Bool { settings.bool(forKey: "input.altTab") }
+    var altSpace: Bool { settings.bool(forKey: "input.altSpace") }
     func side(_ n: Int) -> SideAction { SideAction(rawValue: settings.string(forKey: "input.side\(n)") ?? "") ?? .none }
-    private var needsTap: Bool { mouseClassic || altTab || side(4) != .none || side(5) != .none }
+    private var needsKeyboardTap: Bool { altTab || altSpace }
+    private var needsTap: Bool { mouseClassic || needsKeyboardTap || side(4) != .none || side(5) != .none }
 
     func start() {
         applyKeyRemap()
@@ -68,9 +75,15 @@ final class InputTweaks: NSObject {
         m.addItem(.separator())
         _ = add("外接键盘：Ctrl→⌘  Win→⌥  Alt→⌃", #selector(toggleRemap), on: keyRemap)
         _ = add("Alt+Tab 切换窗口", #selector(toggleAltTab), on: altTab)
-        if needsTap && !AXIsProcessTrusted() {
-            m.addItem(.separator())
+        _ = add("Alt+空格 打开聚焦搜索", #selector(toggleAltSpace), on: altSpace)
+        let needsAccessibility = needsTap && !AXIsProcessTrusted()
+        let needsInputMonitoring = needsKeyboardTap && !CGPreflightListenEventAccess()
+        if needsAccessibility || needsInputMonitoring { m.addItem(.separator()) }
+        if needsAccessibility {
             _ = add("⚠️ 需要“辅助功能”权限才能生效…", #selector(openPrivacy))
+        }
+        if needsInputMonitoring {
+            _ = add("⚠️ 键盘快捷键需要“输入监控”权限…", #selector(openInputMonitoring))
         }
         root.submenu = m
         return root
@@ -79,6 +92,7 @@ final class InputTweaks: NSObject {
     @objc private func noop() {}
     @objc private func toggleMouse() { settings.set(!mouseClassic, forKey: "input.mouseClassic"); refreshTap() }
     @objc private func toggleAltTab() { settings.set(!altTab, forKey: "input.altTab"); refreshTap() }
+    @objc private func toggleAltSpace() { settings.set(!altSpace, forKey: "input.altSpace"); refreshTap() }
     @objc private func setSide(_ s: NSMenuItem) {
         guard let v = s.representedObject as? String else { return }
         let parts = v.split(separator: ":")
@@ -88,57 +102,100 @@ final class InputTweaks: NSObject {
     @objc private func toggleRemap() {
         settings.set(!keyRemap, forKey: "input.keyRemap")
         applyKeyRemap()
+        if needsKeyboardTap { refreshTap() }
     }
     @objc private func openPrivacy() {
         _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
     }
 
-    // MARK: Event tap (scroll, side buttons, Alt+Tab)
+    @objc private func openInputMonitoring() {
+        _ = CGRequestListenEventAccess()
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent")!)
+    }
 
-    private func refreshTap() {
-        if needsTap { startTap(prompt: true) } else { stopTap() }
+    // MARK: Event tap (scroll, side buttons, keyboard shortcuts)
+
+    private func refreshTap(prompt: Bool = true) {
+        stopTap()
+        if needsTap { startTap(prompt: prompt) }
     }
 
     private func startTap(prompt: Bool) {
-        if tap != nil { return }
-        guard AXIsProcessTrusted() else {
-            if prompt { openPrivacy() }
-            // Start by itself as soon as the user grants the permission.
-            permissionTimer?.invalidate()
-            permissionTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] t in
-                guard let self = self else { t.invalidate(); return }
-                if !self.needsTap { t.invalidate(); return }
-                if AXIsProcessTrusted() { t.invalidate(); self.startTap(prompt: false) }
+        guard tap == nil else { return }
+        let accessibility = AXIsProcessTrusted()
+        let keyboard = !needsKeyboardTap || CGPreflightListenEventAccess()
+        if !accessibility || !keyboard {
+            if prompt {
+                if !accessibility { openPrivacy() } else { openInputMonitoring() }
             }
-            return
+            permissionTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] timer in
+                guard let self, self.needsTap else { timer.invalidate(); return }
+                let currentAccessibility = AXIsProcessTrusted()
+                let currentKeyboard = !self.needsKeyboardTap || CGPreflightListenEventAccess()
+                if currentAccessibility != accessibility || currentKeyboard != keyboard {
+                    self.refreshTap(prompt: false)
+                }
+            }
         }
-        let types: [CGEventType] = [.scrollWheel, .otherMouseDown, .otherMouseUp, .keyDown, .flagsChanged]
+        guard accessibility else { return }
+
+        var types: [CGEventType] = []
+        if mouseClassic { types.append(.scrollWheel) }
+        if side(4) != .none || side(5) != .none { types += [.otherMouseDown, .otherMouseUp] }
+        if needsKeyboardTap && keyboard { types += [.keyDown, .keyUp, .flagsChanged] }
+        guard !types.isEmpty else { return }
         let mask = types.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << $1.rawValue) }
         let me = Unmanaged.passUnretained(self).toOpaque()
         guard let port = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
-                                           eventsOfInterest: mask, callback: { _, type, event, info in
+                                           eventsOfInterest: mask, callback: { proxy, type, event, info in
             let me = Unmanaged<InputTweaks>.fromOpaque(info!).takeUnretainedValue()
-            return me.handle(type, event)
+            return me.handle(type, event, proxy: proxy)
         }, userInfo: me) else { return }
+
         tap = port
-        tapSource = CFMachPortCreateRunLoopSource(nil, port, 0)
-        CFRunLoopAddSource(CFRunLoopGetMain(), tapSource, .commonModes)
-        CGEvent.tapEnable(tap: port, enable: true)
+        let source = CFMachPortCreateRunLoopSource(nil, port, 0)!
+        tapSource = source
+        // Keep the input hook independent of animation rendering.
+        let started = DispatchSemaphore(value: 0)
+        let thread = Thread {
+            let loop = CFRunLoopGetCurrent()
+            CFRunLoopAddSource(loop, source, .commonModes)
+            self.tapLoop = loop
+            CFRunLoopPerformBlock(loop, CFRunLoopMode.defaultMode.rawValue) {
+                CGEvent.tapEnable(tap: port, enable: true)
+                started.signal()
+            }
+            CFRunLoopRun()
+        }
+        thread.name = "CatPets.input"
+        thread.qualityOfService = .userInteractive
+        thread.start()
+        started.wait()
     }
 
     private func stopTap() {
         permissionTimer?.invalidate()
+        permissionTimer = nil
         if let port = tap { CGEvent.tapEnable(tap: port, enable: false) }
-        if let src = tapSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), src, .commonModes) }
-        tap = nil; tapSource = nil
-        if switching { postCommand(down: false) }
+        if let source = tapSource { CFRunLoopSourceInvalidate(source) }
+        if let loop = tapLoop { CFRunLoopStop(loop) }
+        tap = nil
+        tapSource = nil
+        tapLoop = nil
+        switchLock.lock()
+        spotlightSpaceHeld = false
+        if switchModifier != nil {
+            switchModifier = nil
+            postCommand(down: false, proxy: nil)
+        }
+        switchLock.unlock()
     }
 
     /// Our own synthetic events carry this tag so the tap lets them through untouched.
     private let marker: Int64 = 0x63617470   // "catp"
 
-    private func handle(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
+    private func handle(_ type: CGEventType, _ event: CGEvent, proxy: CGEventTapProxy) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             if let port = tap { CGEvent.tapEnable(tap: port, enable: true) }
             return Unmanaged.passUnretained(event)
@@ -162,21 +219,9 @@ final class InputTweaks: NSObject {
                 if type == .otherMouseDown { DispatchQueue.main.async { self.run(self.side(n)) } }
                 return nil
             }
-        case .keyDown:
-            // Tab with Control (the remapped Alt) → the Command+Tab app switcher.
-            if altTab, event.getIntegerValueField(.keyboardEventKeycode) == 48 {
-                var flags = event.flags
-                if flags.contains(.maskControl) && !flags.contains(.maskCommand) {
-                    if !switching { switching = true; postCommand(down: true) }
-                    flags.remove(.maskControl); flags.insert(.maskCommand)
-                    event.flags = flags
-                }
-            }
-        case .flagsChanged:
-            if switching && !event.flags.contains(.maskControl) {
-                switching = false
-                postCommand(down: false)
-            }
+        case .keyDown, .keyUp, .flagsChanged:
+            if altSpace && handleSpotlight(type, event: event, proxy: proxy) { return nil }
+            if altTab { applySwitcher(type, event: event, proxy: proxy) }
         default: break
         }
         return Unmanaged.passUnretained(event)
@@ -186,21 +231,71 @@ final class InputTweaks: NSObject {
         (UserDefaults.standard.object(forKey: "com.apple.swipescrolldirection") as? Bool) ?? true
     }
 
-    private func postCommand(down: Bool) {
-        let src = CGEventSource(stateID: .hidSystemState)
-        guard let e = CGEvent(keyboardEventSource: src, virtualKey: 55, keyDown: down) else { return }
-        e.flags = down ? .maskCommand : []
-        e.setIntegerValueField(.eventSourceUserData, value: marker)
-        e.post(tap: .cgSessionEventTap)
+    static func shortcutModifier(remapped: Bool, flags: CGEventFlags) -> CGEventFlags? {
+        let modifier: CGEventFlags = remapped ? .maskControl : .maskAlternate
+        let other: CGEventFlags = remapped ? .maskAlternate : .maskControl
+        guard flags.contains(modifier), !flags.contains(other), !flags.contains(.maskCommand) else { return nil }
+        return modifier
     }
 
-    private func pressKeys(_ key: CGKeyCode, _ flags: CGEventFlags) {
+    private func handleSpotlight(_ type: CGEventType, event: CGEvent, proxy: CGEventTapProxy) -> Bool {
+        guard type == .keyDown || type == .keyUp,
+              event.getIntegerValueField(.keyboardEventKeycode) == kVK_Space else { return false }
+        switchLock.lock()
+        defer { switchLock.unlock() }
+
+        if spotlightSpaceHeld {
+            if type == .keyUp { spotlightSpaceHeld = false }
+            return true
+        }
+        guard type == .keyDown,
+              event.getIntegerValueField(.keyboardEventAutorepeat) == 0,
+              event.flags.intersection([.maskShift, .maskSecondaryFn]).isEmpty,
+              Self.shortcutModifier(remapped: keyRemap, flags: event.flags) != nil else { return false }
+        spotlightSpaceHeld = true
+        pressKeys(CGKeyCode(kVK_Space), .maskCommand, proxy: proxy)
+        return true
+    }
+
+    private func applySwitcher(_ type: CGEventType, event: CGEvent, proxy: CGEventTapProxy) {
+        if type != .flagsChanged && event.getIntegerValueField(.keyboardEventKeycode) != 48 { return }
+        switchLock.lock()
+        defer { switchLock.unlock() }
+
+        var flags = event.flags
+        if type == .keyDown, switchModifier == nil,
+           let trigger = Self.shortcutModifier(remapped: keyRemap, flags: flags) {
+            switchModifier = trigger
+            postCommand(down: true, proxy: proxy)
+        }
+
+        guard let trigger = switchModifier else { return }
+        if type == .flagsChanged && !flags.contains(trigger) {
+            switchModifier = nil
+            postCommand(down: false, proxy: proxy)
+            return
+        }
+        flags.remove(trigger)
+        flags.insert(.maskCommand)
+        event.flags = flags
+    }
+
+    private func postCommand(down: Bool, proxy: CGEventTapProxy?) {
+        let src = CGEventSource(stateID: .hidSystemState)
+        guard let e = CGEvent(keyboardEventSource: src, virtualKey: 55, keyDown: down) else { return }
+        e.type = .flagsChanged
+        e.flags = down ? .maskCommand : []
+        e.setIntegerValueField(.eventSourceUserData, value: marker)
+        if let proxy { e.tapPostEvent(proxy) } else { e.post(tap: .cgSessionEventTap) }
+    }
+
+    private func pressKeys(_ key: CGKeyCode, _ flags: CGEventFlags, proxy: CGEventTapProxy? = nil) {
         let src = CGEventSource(stateID: .hidSystemState)
         for down in [true, false] {
             guard let e = CGEvent(keyboardEventSource: src, virtualKey: key, keyDown: down) else { continue }
             e.flags = flags
             e.setIntegerValueField(.eventSourceUserData, value: marker)
-            e.post(tap: .cgSessionEventTap)
+            if let proxy { e.tapPostEvent(proxy) } else { e.post(tap: .cgSessionEventTap) }
         }
     }
 
