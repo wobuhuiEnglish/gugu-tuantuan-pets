@@ -1,0 +1,48 @@
+gugu/idle gugu-idle2
+gugu/yawn gugu-yawn
+gugu/belly gugu-belly
+gugu/sleep gugu-sleep
+gugu/held gugu-held
+gugu/walk gugu-walk
+tuantuan/idle tuantuan-idle
+tuantuan/paw tuantuan-paw
+tuantuan/groom tuantuan-groom
+tuantuan/sleep tuantuan-sleep
+tuantuan/walk tuantuan-walk
+tuantuan/held tuantuan-held3
+pair/sleep pair-sleep
+pair/eat pair-eat
+pair/basket pair-basket
+pair/sleep2 pair-sleep2
+pair/eat2 pair-eat2
+pair/cushion2 pair-cushion2
+pair/basket-fix pair-basket-fix
+pair/eatback pair-eatback
+gugu/stretch gugu-stretch2
+tuantuan/stretch tuantuan-stretch2
+tuantuan/laptop tuantuan-laptop
+tuantuan/belly tuantuan-belly
+pair/sleephug pair-hug2
+pair/side pair-side
+pair/lick pair-lick
+gugu/jump gugu-jump
+gugu/land gugu-land
+tuantuan/jump tuantuan-jump
+tuantuan/land tuantuan-land
+pair/eatback2 pair-eatback2
+gugu/laptop gugu-laptop5
+gugu/play gugu-play
+tuantuan/rollover tuantuan-rollover-dec-installed copy
+tuantuan/scratcher-blink tuantuan-scratcher-blink-installed copy
+pair/cushion-blink pair-cushion-blink-installed copy
+gugu/loaf-blink gugu-loaf-blink-installed copy
+tuantuan/pink-blanket-blink tuantuan-pink-blanket-blink-installed copy
+gugu/macbook gugu-macbook-installed copy
+tuantuan/macbook tuantuan-macbook-installed copy
+tuantuan/keyboard-nap tuantuan-keyboard-nap-installed copy
+pair/lick-neck pair-lick-neck-installed copy
+pair/bowl-reclined pair-bowl-reclined-installed copy
+tuantuan/knead-pillow tuantuan-knead-pillow-installed copy
+gugu/belly-groom gugu-belly-groom-installed copy
+gugu/paws-nap gugu-paws-nap
+gugu/laptop-sit gugu-laptop-sit-installed copy
