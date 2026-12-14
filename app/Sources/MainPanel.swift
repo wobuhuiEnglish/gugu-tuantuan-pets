@@ -99,7 +99,7 @@ final class MainPanelWindow {
 
     init(owner: AppController) {
         model = MainPanelModel(owner: owner)
-        let host = NSHostingController(rootView: MainPanelView(model: model))
+        let host = NSHostingController(rootView: MainPanelView(model: model, updater: owner.updater))
         window = NSWindow(contentViewController: host)
         window.title = "赛博儿的"
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
@@ -129,6 +129,8 @@ final class MainPanelWindow {
 
 private struct MainPanelView: View {
     @ObservedObject var model: MainPanelModel
+    @ObservedObject var updater: AutoUpdater
+    @State private var updateHovered = false
     @Environment(\.colorScheme) private var scheme
     private let timer = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
 
@@ -148,12 +150,54 @@ private struct MainPanelView: View {
             case .input: inputPage
             case .settings: settingsPage
             }
+            updateFooter
         }
         .frame(minWidth: 665, minHeight: 450)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(canvas)
         .tint(tint)
         .onReceive(timer) { _ in model.refresh() }
+    }
+
+    private var updateFooter: some View {
+        HStack(spacing: 10) {
+            if let title = updater.readyTitle {
+                Button {
+                    model.owner?.installUpdate()
+                } label: {
+                    HStack(spacing: 8) {
+                        Circle().fill(scheme == .dark ? Color(red: 0.25, green: 0.85, blue: 0.54)
+                                                       : Color(red: 0.06, green: 0.53, blue: 0.30))
+                            .frame(width: 8, height: 8)
+                            .accessibilityHidden(true)
+                        Text(title).font(.system(size: 12, weight: .semibold))
+                    }
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 14)
+                    .frame(height: 25)
+                    .background(wash.opacity(updateHovered ? 1 : 0.65), in: Capsule())
+                    .overlay(Capsule().strokeBorder(tint.opacity(updateHovered ? 0.65 : 0.30)))
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .onHover { updateHovered = $0 }
+            } else {
+                Text("v\(updater.currentVersion)")
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                Button("检查更新") { updater.check(manual: true) }
+                    .buttonStyle(.link)
+                    .disabled(!updater.canCheck)
+                if let feedback = updater.feedback {
+                    Text(feedback).foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .font(.system(size: 11))
+        .padding(.horizontal, 20)
+        .frame(height: 35)
+        .background(alignment: .top) { Rectangle().fill(rule).frame(height: 1) }
     }
 
     private var navigation: some View {

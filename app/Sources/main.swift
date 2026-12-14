@@ -998,6 +998,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var disabledAutomatic: Set<String> = []
     private var automaticHistory: [String: Double] = [:]
     private lazy var mainPanel = MainPanelWindow(owner: self)
+    let updater: AutoUpdater
     private var status: NSStatusItem!
     private var timer: Timer?
     private let settings = UserDefaults.standard
@@ -1033,6 +1034,21 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let clipboard = ClipboardHistory()
     let input = InputTweaks()
 
+    init(updater: AutoUpdater = AutoUpdater()) {
+        self.updater = updater
+        super.init()
+    }
+
+    func loadPets() throws {
+        guard let root = Bundle.main.url(forResource: "cats", withExtension: nil) else {
+            throw NSError(domain: "CatPets", code: 3, userInfo: [NSLocalizedDescriptionKey: "未找到应用内的猫咪图片。请保留完整的应用包。"])
+        }
+        let manifest = try JSONDecoder().decode(Manifest.self, from: Data(contentsOf: root.appendingPathComponent("manifest.json")))
+        cats = try manifest.cats.map { try Cat(spec: $0, root: root, now: now) }
+        for cat in cats { cat.owner = self }
+        pairs = try (manifest.pairs ?? []).map { try Pair(spec: $0, root: root) }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         let me = ProcessInfo.processInfo.processIdentifier
         if let other = NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "")
@@ -1051,16 +1067,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         automaticHistory = settings.dictionary(forKey: "automaticHistory")?.compactMapValues { ($0 as? NSNumber)?.doubleValue } ?? [:]
         input.start()
         do {
-            guard let root = Bundle.main.url(forResource: "cats", withExtension: nil) else {
-                throw NSError(domain: "CatPets", code: 3, userInfo: [NSLocalizedDescriptionKey: "未找到应用内的猫咪图片。请保留完整的应用包。"])
-            }
-            let manifest = try JSONDecoder().decode(Manifest.self, from: Data(contentsOf: root.appendingPathComponent("manifest.json")))
-            for spec in manifest.cats {
-                let cat = try Cat(spec: spec, root: root, now: now)
-                cat.owner = self
-                cats.append(cat)
-            }
-            pairs = try (manifest.pairs ?? []).map { try Pair(spec: $0, root: root) }
+            try loadPets()
         } catch {
             NSAlert(error: error).runModal()
             NSApp.terminate(nil); return
@@ -1087,6 +1094,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         status.button?.image = NSImage(systemSymbolName: "pawprint.fill", accessibilityDescription: "赛博儿的")
         status.button?.target = self
         status.button?.action = #selector(openStatusMenu)
+        updater.start()
         NotificationCenter.default.addObserver(self, selector: #selector(screensChanged),
                                                name: NSApplication.didChangeScreenParametersNotification, object: nil)
         for c in cats { c.panel.level = normalLevel }
@@ -1724,6 +1732,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             parent.addItem(item)
             return item
         }
+        if scope == nil, let title = updater.readyTitle {
+            let update = add(title, #selector(installUpdate), to: menu)
+            update.image = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(paletteColors: [.systemGreen]))
+            menu.addItem(.separator())
+        }
         let note = add("记一笔", #selector(openQuickNote), to: menu)
         note.keyEquivalent = " "
         note.keyEquivalentModifierMask = [.option]
@@ -1752,11 +1766,24 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         menu.addItem(.separator())
+        if scope == nil, updater.readyTitle == nil {
+            let check = add("检查更新", #selector(checkForUpdates), to: menu)
+            check.isEnabled = updater.canCheck
+        }
         _ = add("退出", #selector(quit), to: menu)
         return menu
     }
     func menuWillOpen(_ menu: NSMenu) { menuOpen = true }
     func menuDidClose(_ menu: NSMenu) { menuOpen = false }
+
+    @objc func checkForUpdates() {
+        updater.check(manual: true)
+        mainPanel.show(.actions)
+    }
+
+    @objc func installUpdate() {
+        if updater.install() { NSApp.terminate(nil) }
+    }
 
     @objc private func openStatusMenu() {
         guard let b = status.button else { return }
@@ -1799,6 +1826,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         input.stop()
     }
 }
+
+handleUpdateHelper(CommandLine.arguments)
 
 let app = NSApplication.shared
 let controller = AppController()

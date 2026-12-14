@@ -30,6 +30,12 @@ if [[ "$3" != / ]]; then exit 0; fi
 uid="$(/usr/bin/stat -f %u /dev/console)"
 if ! [[ "$uid" =~ ^[0-9]+$ && "$uid" -ge 500 ]]; then exit 0; fi
 app='/Applications/赛博儿的.app'
+CONSOLE_USER="$(/usr/bin/stat -f %Su /dev/console)"
+if [[ -n "$CONSOLE_USER" && "$CONSOLE_USER" != root &&
+      "$(/usr/bin/id -u "$CONSOLE_USER" 2>/dev/null)" == "$uid" &&
+      -d "$app" && ! -L "$app" ]]; then
+  /usr/sbin/chown -R -P -h "$CONSOLE_USER:staff" "$app" || exit 1
+fi
 as_user() {
   /bin/launchctl asuser "$uid" /usr/bin/sudo -u "#$uid" "$@"
 }
