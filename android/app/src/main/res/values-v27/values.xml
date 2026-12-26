@@ -1,0 +1,6 @@
+<resources>
+    <style name="Pets" parent="PetBase">
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:navigationBarColor">#F3F6FB</item>
+    </style>
+</resources>

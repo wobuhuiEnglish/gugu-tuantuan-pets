@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">赛博儿的</string>
+    <string name="size_label">桌宠大小　%1$d%%</string>
+    <style name="Pets" parent="PetBase"/>
+    <style name="PetBase" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#2365AF</item>
+        <item name="android:windowBackground">#F3F6FB</item>
+        <item name="android:statusBarColor">#F3F6FB</item>
+        <item name="android:navigationBarColor">#192E48</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+</resources>

@@ -1,0 +1,44 @@
+plugins { id 'com.android.application' }
+
+def signingDir = new File(System.getProperty('user.home'), '.config/catpets-android')
+def secret = new File(signingDir, 'release.pass')
+
+android {
+    namespace 'io.github.wobuhuienglish.gugutuantuanpets'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'io.github.wobuhuienglish.gugutuantuanpets'
+        minSdk 26
+        targetSdk 36
+        versionCode 1
+        versionName '0.1.0'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    signingConfigs {
+        release {
+            storeFile new File(signingDir, 'release.jks')
+            storeType 'JKS'
+            keyAlias 'catpets'
+            if (secret.isFile()) {
+                storePassword secret.text.trim()
+                keyPassword secret.text.trim()
+            }
+        }
+    }
+    buildTypes {
+        release { signingConfig signingConfigs.release }
+    }
+}
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20250517'
+}
+
+tasks.withType(Test).configureEach {
+    inputs.dir('src/main/assets/cats')
+    inputs.file('src/test/assets.sha256')
+}
