@@ -68,6 +68,9 @@ cp "$APP_DIR/Resources/apply-update.sh" "$APP/Contents/Resources/"
 mkdir -p "$APP/Contents/Resources/keyboard-mirror"
 cp "$APP_DIR/keyboard-mirror/"{pink-keyboard,gugu-body,tuantuan-body,typing-paw}.png "$APP/Contents/Resources/keyboard-mirror/"
 
+mkdir -p "$APP/Contents/Resources/typing-desk"
+cp "$APP_DIR"/typing-desk/*.png "$APP/Contents/Resources/typing-desk/"
+
 # App icon: every size macOS wants, made from the one 1024px drawing.
 ICONSET="$BUILD/AppIcon.iconset"; rm -rf "$ICONSET"; mkdir -p "$ICONSET"
 for S in 16 32 128 256 512; do
@@ -86,8 +89,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <key>CFBundleExecutable</key><string>CatPets</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.1.24</string>
-<key>CFBundleVersion</key><string>25</string>
+<key>CFBundleShortVersionString</key><string>0.1.26</string>
+<key>CFBundleVersion</key><string>27</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>

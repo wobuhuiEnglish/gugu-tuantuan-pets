@@ -45,6 +45,25 @@ func waitUntil(_ condition: () -> Bool, _ timeout: TimeInterval = 20) {
     expect(condition(), "timed out waiting for updater state")
 }
 
+func checkUpdateFooter(_ snapshot: URL, size: NSSize) throws {
+    let image = NSBitmapImageRep(data: try Data(contentsOf: snapshot))!
+    let scale = CGFloat(image.pixelsWide) / size.width
+    let y = image.pixelsHigh - Int(20 * scale)
+    func color(_ x: Int) -> NSColor {
+        image.colorAt(x: x, y: y)!.usingColorSpace(.sRGB)!
+    }
+    let background = color(0)
+    let row = (0..<image.pixelsWide).map(color)
+    let button = row.indices.filter { abs(row[$0].greenComponent - background.greenComponent) > 0.02 }
+    guard let left = button.first, let right = button.last else { throw CocoaError(.fileReadCorruptFile) }
+    expect(abs(CGFloat(left + right + 1 - image.pixelsWide)) <= 2 * scale, "update button centered")
+    expect(abs(CGFloat(right - left + 1) / scale - 268) <= 2, "update button width")
+    let greenDot = row.filter {
+        $0.greenComponent - $0.redComponent > 0.16 && $0.greenComponent - $0.blueComponent > 0.12
+    }
+    expect((5 * scale...9 * scale).contains(CGFloat(greenDot.count)), "green dot visible at its expected width")
+}
+
 func runUpdaterSmoke() throws {
     let args = CommandLine.arguments
     if let marker = Bundle.main.url(forResource: "update-test-launch-marker", withExtension: "txt"),
@@ -83,17 +102,21 @@ func runUpdaterSmoke() throws {
         waitUntil { updater.state == .unavailable }
         expect(updater.feedback == "暂时无法检查更新", "manual error feedback")
         print("PASS rejected corrupt or mismatched asset")
-    case "silent-error":
+    case "silent-error", "skip":
         updater.check()
         waitUntil { states.count > 2 && updater.state == .idle }
-        expect(updater.feedback == nil, "background network failure is silent")
-        print("PASS network failure remained silent")
+        expect(updater.feedback == nil, "background checks are silent")
+        if args[1] == "skip" {
+            expect(states == [.idle, .checking, .idle], "skipped asset never entered download state")
+        } else {
+            print("PASS network failure remained silent")
+        }
     case "current":
         updater.check(manual: true)
         waitUntil { updater.state == .current }
         expect(updater.feedback == "已是最新版本", "same version feedback")
         print("PASS manual up-to-date feedback")
-    case "ready", "ui", "install":
+    case "ready", "auto-ready", "ui", "install":
         let ui = args[1] == "ui"
         let app = ui ? NSApplication.shared : nil
         let controller = AppController(updater: updater)
@@ -111,7 +134,7 @@ func runUpdaterSmoke() throws {
             let directory = URL(fileURLWithPath: args[6], isDirectory: true)
             panel.capture(to: directory.appendingPathComponent("update-idle.png"))
         }
-        if ui { updater.start() } else { updater.check(manual: true) }
+        if ui { updater.start() } else { updater.check(manual: args[1] != "auto-ready") }
         waitUntil { updater.readyTitle != nil }
         guard case let .ready(readyVersion, staged) = updater.state else { exit(1) }
         expect(states.contains(.downloading(readyVersion)), "downloading state")
@@ -127,15 +150,22 @@ func runUpdaterSmoke() throws {
                    "green update menu item is first")
             expect(controller.makeMenu(scope: .gugu).items.first?.title == "记一笔", "pet context menu preserved")
             let directory = URL(fileURLWithPath: args[6], isDirectory: true)
+            let window = NSApp.windows.first { $0.title == "赛博儿的" && $0.isVisible }!
+            let minimum = window.contentMinSize
+            expect(minimum.height >= 450 + MainPanelWindow.footerHeight, "footer space at minimum height")
             for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
                 app?.appearance = NSAppearance(named: appearance)
-                panel.show(.actions)
-                RunLoop.main.run(until: Date().addingTimeInterval(0.2))
-                let snapshot = directory.appendingPathComponent("update-ready-\(name).png")
-                panel.capture(to: snapshot)
-                expect(FileManager.default.fileExists(atPath: snapshot.path), "snapshot \(name)")
+                for (suffix, size) in [("", NSSize(width: 760, height: 560)), ("-minimum", minimum)] {
+                    window.setContentSize(size)
+                    panel.show(.actions)
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+                    expect(window.contentView?.bounds.size == size, "panel fits at \(size)")
+                    let snapshot = directory.appendingPathComponent("update-ready-\(name)\(suffix).png")
+                    panel.capture(to: snapshot)
+                    try checkUpdateFooter(snapshot, size: size)
+                }
             }
-            print("PASS AppKit status menu and light/dark main panel")
+            print("PASS AppKit menu and centered green capsule at default and minimum sizes in both themes")
         }
     default:
         exit(2)

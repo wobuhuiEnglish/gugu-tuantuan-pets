@@ -119,9 +119,13 @@ def mock_server(archive, version):
             file = files.get(mode, archive)
 
             def release(tag, **flags):
+                asset = {"name": ZIP_NAME, "browser_download_url": f"{base}/{mode}/zip"}
+                if mode == "no-digest":
+                    asset["id"] = file.stat().st_ino
+                else:
+                    asset["digest"] = "sha256:" + sha(file)
                 return {"tag_name": tag, "draft": False, "prerelease": False, **flags, "assets": [
-                    {"name": ZIP_NAME, "browser_download_url": f"{base}/{mode}/zip",
-                     "digest": "sha256:" + sha(file)},
+                    asset,
                     {"name": SUMS_NAME, "browser_download_url": f"{base}/{mode}/sums"},
                 ]}
 
@@ -132,6 +136,10 @@ def mock_server(archive, version):
                 body = json.dumps([release("v0.1.22"), release("v99.1", draft=True),
                                    release("v99.2", prerelease=True), release("v" + stable)]).encode()
             elif route == "sums":
+                if mode == "flaky" and seen[mode, route, 503] == 0:
+                    seen[mode, route, 503] += 1
+                    self.send_error(503)
+                    return
                 checksum = "0" * 64 if mode == "bad-sha" else sha(file)
                 body = f"{checksum}  {ZIP_NAME}\n".encode()
             elif route == "zip":
@@ -178,6 +186,20 @@ def wait_for(path, text, timeout=15):
     raise AssertionError(f"{path.name} did not report {text}")
 
 
+def test_postinstall(postinstall, payload, work):
+    # Run the packed script with an isolated target and stand-ins for privileged calls.
+    script = postinstall.replace("app='/Applications/赛博儿的.app'", 'app="$1"')
+    script = script.replace("/usr/bin/stat -f %u /dev/console", "/usr/bin/id -u")
+    script = script.replace("/usr/bin/stat -f %Su /dev/console", "/usr/bin/id -un")
+    script = script.replace("/usr/sbin/chown ", "failed_chown ").replace("/bin/launchctl ", "echo ")
+    assert "/Applications/" not in script and "/bin/launchctl" not in script and "/usr/sbin/chown" not in script
+    fixture = work / "postinstall-test"
+    fixture.write_text('failed_chown() { echo "chown failed"; return 1; }\n' + script)
+    result = run("/bin/bash", fixture, payload, "/", "/", capture_output=True)
+    assert "chown failed" in result.stdout and f"/usr/bin/open {payload}" in result.stdout
+    print("PASS installer still requested relaunch after simulated ownership failure")
+
+
 def verify_package(bundle, assets, expected, work, baseline):
     ids = info(bundle)
     assert ids["CFBundleIdentifier"] == BUNDLE_ID
@@ -188,11 +210,15 @@ def verify_package(bundle, assets, expected, work, baseline):
     pkg = work / "pkg"
     run("pkgutil", "--expand-full", assets / PKG_NAME, pkg)
     postinstall = next(pkg.rglob("postinstall")).read_text()
-    assert 'chown -R -P -h "$CONSOLE_USER:staff" "$app"' in postinstall
+    assert 'chown -R -P -h "$CONSOLE_USER:staff" "$app" || true' in postinstall
     assert (next(pkg.rglob("incoming-requirement")).read_text().strip() == requirement(bundle))
     assert "tccutil reset Accessibility" in postinstall and "tccutil reset ListenEvent" in postinstall
     payload = next(pkg.rglob(APP_NAME))
+    test_postinstall(postinstall, payload, work)
     verify(payload)
+    script = Path("Contents/Resources/apply-update.sh")
+    assert sha(payload / script) == sha(bundle / script) == sha(APP_DIR / "Resources/apply-update.sh")
+    assert sha(executable(payload)) == sha(executable(bundle))
     assert requirement(payload) == requirement(bundle)
     assert set(run("lipo", "-archs", executable(payload), capture_output=True).stdout.split()) == {"arm64", "x86_64"}
     assert info(payload)["CFBundleShortVersionString"] == expected
@@ -241,14 +267,22 @@ def test_exchange(weather, harness, work, identity, version):
         marker.unlink()
         if weather == "protected-parent":
             parent.chmod(0o555)
+        helper_target = target
+        if weather == "alias":
+            alias = work / "alternate path"
+            alias.symlink_to(parent, target_is_directory=True)
+            helper_target = alias / APP_NAME
+            comm = run("/bin/ps", "-ww", "-p", str(old.pid), "-o", "comm=", capture_output=True).stdout.strip()
+            assert comm != str(executable(helper_target))
         script = target / "Contents/Resources/apply-update.sh"
         log = work / f"{weather}.log"
         with log.open("w+") as output:
             helper = subprocess.Popen(["/bin/bash", "-c", script.read_text(), "CatPetsUpdater",
-                                       str(old.pid), target, staged, version, requirement(target)],
+                                       str(old.pid), helper_target, staged, version, requirement(target)],
                                       stdout=output, stderr=output)
-            time.sleep(0.45)
+            time.sleep(1.2 if weather == "alias" else 0.45)
             assert old.poll() is None and info(target)["CFBundleShortVersionString"] == "0.1.22"
+            assert helper.poll() is None and not list(parent.glob(".catpets-update.*")), "started swap too early"
             old.terminate()
             old.wait(timeout=8)
             result = helper.wait(timeout=25)
@@ -317,13 +351,21 @@ def test_download(bundle, assets, harness, work, identity, version, snapshots):
             files[mode] = zip_app(bad, work / f"{mode}.zip")
             shutil.rmtree(bad)
 
-        def probe(action, mode, folder, *extra):
-            run(executable(harness), action, f"{base}/{mode}/api", folder, bundle, "0.1.22", *extra, timeout=35)
+        def probe(action, mode, folder, *extra, installed=bundle):
+            run(executable(harness), action, f"{base}/{mode}/api", folder, installed, "0.1.22", *extra, timeout=35)
+
+        adhoc = copy_app(bundle, work / "adhoc.app")
+        sign(adhoc, "-")
+        assert requirement(adhoc).startswith("cdhash")
+        probe("skip", "adhoc", work / "cache-adhoc", installed=adhoc)
+        assert not seen, "ad-hoc builds should skip the network entirely"
+        print("PASS ad-hoc build skipped the API and zip")
 
         resumed = work / "cache-resumed"
         partial = resumed / version / "download.part"
         partial.parent.mkdir(parents=True)
         partial.write_bytes(archive.read_bytes()[:32768])
+        (partial.parent / "download.id").write_bytes(hashlib.sha256(f"sha256:{sha(archive)}".encode()).digest())
         probe("ready", "good", resumed)
         assert seen["good", "zip", 206] == 1
         cached = resumed / version / ZIP_NAME
@@ -332,13 +374,40 @@ def test_download(bundle, assets, harness, work, identity, version, snapshots):
         assert seen["good", "zip", 206] + seen["good", "zip", 200] == 1
         print("PASS real zip download, SHA256, app validation, Range resume and cache reuse")
 
+        legacy = work / "cache-legacy"
+        (legacy / version).mkdir(parents=True)
+        (legacy / version / "download.part").write_bytes(b"old asset data")
+        probe("auto-ready", "legacy", legacy)
+        assert seen["legacy", "zip", 200] == 1 and seen["legacy", "zip", 206] == 0
+        print("PASS unidentified legacy cache bytes were replaced by the current asset")
+
         probe("current", "same", work / "cache-current")
         probe("silent-error", "rate-limit", work / "cache-rate-limit")
-        for mode in ("bad-sha", "wrong-id", "wrong-version", "tampered", "wrong-signer"):
+        flaky = work / "cache-flaky"
+        probe("unavailable", "flaky", flaky)
+        probe("auto-ready", "flaky", flaky)
+        assert seen["flaky", "zip", 200] == 1 and seen["flaky", "sums", 503] == 1
+        print("PASS transient checksum service error retried without downloading zip again")
+        files["no-digest"] = files["tampered"]
+        for mode in ("bad-sha", "wrong-id", "wrong-version", "tampered", "wrong-signer", "no-digest"):
             cache = work / ("cache-" + mode)
             probe("unavailable", mode, cache)
             assert not list(cache.rglob("verified-*"))
-            print(f"PASS {mode} rejected")
+            probe("skip", mode, cache)
+            assert seen[mode, "api", 200] == 2 and seen[mode, "zip", 200] == 1
+            print(f"PASS {mode} rejected and skipped on subsequent background poll after restart")
+        for mode in ("tampered", "no-digest"):
+            rejected = files[mode]
+            files[mode] = archive
+            cache = work / ("cache-" + mode)
+            probe("auto-ready", mode, cache)
+            files[mode] = rejected
+            probe("skip", mode, cache)
+            assert seen[mode, "zip", 200] == 2
+        print("PASS replacement assets are downloaded and previously rejected assets are still skipped")
+        probe("unavailable", "bad-sha", work / "cache-bad-sha")
+        assert seen["bad-sha", "zip", 200] == 2
+        print("PASS manual check can retry a previously rejected asset")
         probe("ui", "good", work / "cache-ui", snapshots)
 
 
@@ -361,7 +430,7 @@ def main():
         harness = compile_probe(bundle, work, identity)
         run(executable(harness), "versions")
         test_download(bundle, assets, harness, work, identity, version, snapshots)
-        for scenario in ("writable-parent", "protected-parent", "rollback"):
+        for scenario in ("writable-parent", "protected-parent", "alias", "rollback"):
             test_exchange(scenario, harness, work, identity, version)
         test_detached_handoff(harness, work, identity, version)
         print(f"PASS snapshots in {snapshots}")

@@ -34,7 +34,7 @@ CONSOLE_USER="$(/usr/bin/stat -f %Su /dev/console)"
 if [[ -n "$CONSOLE_USER" && "$CONSOLE_USER" != root &&
       "$(/usr/bin/id -u "$CONSOLE_USER" 2>/dev/null)" == "$uid" &&
       -d "$app" && ! -L "$app" ]]; then
-  /usr/sbin/chown -R -P -h "$CONSOLE_USER:staff" "$app" || exit 1
+  /usr/sbin/chown -R -P -h "$CONSOLE_USER:staff" "$app" || true
 fi
 as_user() {
   /bin/launchctl asuser "$uid" /usr/bin/sudo -u "#$uid" "$@"

@@ -37,6 +37,15 @@ private struct UpdateRelease: Decodable {
         let name: String
         let browser_download_url: URL
         let digest: String?
+        let id: Int64?
+        let updated_at: String?
+
+        // A re-upload can keep the same version, file name and download URL.
+        var cacheKey: String {
+            if let digest, !digest.isEmpty { return digest.lowercased() }
+            return [browser_download_url.absoluteString, id.map(String.init) ?? "", updated_at ?? ""]
+                .joined(separator: "\n")
+        }
     }
 
     let tag_name: String
@@ -97,15 +106,17 @@ struct UpdateSource {
         }.max { $0.0 < $1.0 }
     }
 
-    func prepare(after stagedVersion: UpdateVersion?, progress: (String) -> Void) throws -> (String, URL)? {
+    func prepare(after stagedVersion: UpdateVersion?, manual: Bool, progress: (String) -> Void) throws -> (String, URL)? {
         let files = FileManager.default
+        // An ad-hoc requirement pins the current binary's hash. No new build can match it.
+        let requirement = try Self.signingRequirement(of: app)
+        guard !requirement.hasPrefix("cdhash") else { throw UpdateFailure.invalidSigningIdentity }
         let catalog = try downloadData(endpoint, maxBytes: 4 * 1024 * 1024)
         guard let candidate = try Self.candidate(in: catalog, than: stagedVersion ?? current,
                                                   official: endpoint == Self.official)
         else { return nil }
         let tag = candidate.release.tag_name.drop(while: { $0 == "v" || $0 == "V" })
         let version = String(tag)
-        let requirement = try Self.signingRequirement(of: app)
         let directory = cache.appendingPathComponent(version, isDirectory: true)
         try files.createDirectory(at: directory, withIntermediateDirectories: true,
                                   attributes: [.posixPermissions: 0o700])
@@ -116,6 +127,23 @@ struct UpdateSource {
 
         let archive = directory.appendingPathComponent("GuguTuantuan-Pets.zip")
         let partial = directory.appendingPathComponent("download.part")
+        let downloadID = directory.appendingPathComponent("download.id")
+        let archiveID = Data(SHA256.hash(data: Data(candidate.archive.cacheKey.utf8)))
+        let sums = candidate.release.checksum(for: candidate.archive)
+        let verificationKey = [candidate.archive.name, candidate.archive.cacheKey, sums?.cacheKey ?? "", requirement]
+            .joined(separator: "\n")
+        let verificationID = SHA256.hash(data: Data(verificationKey.utf8))
+            .map { String(format: "%02x", $0) }.joined()
+        let rejection = directory.appendingPathComponent("rejected-\(verificationID)")
+        // Only automatic polls skip rejected assets. A manual check can retry a repaired upload.
+        if !manual, files.fileExists(atPath: rejection.path) { return nil }
+        if (try? Data(contentsOf: downloadID)) != archiveID {
+            // Cached bytes without an asset identity might belong to a previous upload.
+            for file in [archive, partial] where files.fileExists(atPath: file.path) {
+                try files.removeItem(at: file)
+            }
+            try archiveID.write(to: downloadID, options: .atomic)
+        }
         progress(version)
         if !files.fileExists(atPath: archive.path) {
             try download(candidate.archive.browser_download_url, to: partial)
@@ -124,7 +152,7 @@ struct UpdateSource {
 
         let unpack = directory.appendingPathComponent("verified-" + UUID().uuidString, isDirectory: true)
         do {
-            try verifyChecksum(candidate.archive, release: candidate.release, file: archive)
+            try verifyChecksum(candidate.archive, sums: sums, file: archive)
             try files.createDirectory(at: unpack, withIntermediateDirectories: false,
                                       attributes: [.posixPermissions: 0o700])
             // Give the archive extractor write access only to the private staging directory.
@@ -134,6 +162,7 @@ struct UpdateSource {
             else { throw UpdateFailure.invalidBundle }
             let staged = unpack.appendingPathComponent(Self.appName, isDirectory: true)
             try validate(staged, version: candidate.version, requirement: requirement)
+            try? files.removeItem(at: rejection)
             if let contents = try? files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
                 for previous in contents where previous.path != unpack.path && previous.lastPathComponent.hasPrefix("verified-") {
                     try? files.removeItem(at: previous)
@@ -145,7 +174,9 @@ struct UpdateSource {
             // Preserve a completed download if fetching the checksum was temporarily unavailable.
             if let failure = error as? UpdateFailure {
                 switch failure {
-                case .invalidChecksum, .invalidBundle, .invalidSigningIdentity: try? files.removeItem(at: archive)
+                case .invalidChecksum, .invalidBundle, .invalidSigningIdentity:
+                    try? Data().write(to: rejection, options: .atomic)
+                    try? files.removeItem(at: archive)
                 default: break
                 }
             }
@@ -178,10 +209,10 @@ struct UpdateSource {
         return text as String
     }
 
-    private func verifyChecksum(_ asset: UpdateRelease.Asset, release: UpdateRelease, file: URL) throws {
+    private func verifyChecksum(_ asset: UpdateRelease.Asset, sums: UpdateRelease.Asset?, file: URL) throws {
         var checksums: [String] = []
         if let digest = asset.digest, digest.hasPrefix("sha256:") { checksums.append(String(digest.dropFirst(7))) }
-        if let sums = release.checksum(for: asset) {
+        if let sums {
             let data = try downloadData(sums.browser_download_url, maxBytes: 64 * 1024)
             guard let text = String(data: data, encoding: .utf8) else { throw UpdateFailure.invalidChecksum }
             let rows = text.split(whereSeparator: \.isNewline).map { $0.split(maxSplits: 1, whereSeparator: \.isWhitespace) }
@@ -310,7 +341,7 @@ final class AutoUpdater: ObservableObject {
         checkInProgress = true
         queue.async { [weak self] in
             let result = Result {
-                try source.prepare(after: stagedVersion) { version in
+                try source.prepare(after: stagedVersion, manual: manual) { version in
                     guard previousReady == nil else { return }
                     DispatchQueue.main.async { [weak self] in self?.state = .downloading(version) }
                 }

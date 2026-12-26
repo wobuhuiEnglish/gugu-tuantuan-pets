@@ -385,7 +385,7 @@ final class Cat {
         // Clicks on the transparent margin fall through to whatever is underneath,
         // and hover is detected here rather than with a tracking area for the same reason.
         let mouse = panel.convertPoint(fromScreen: NSEvent.mouseLocation)
-        let inside = contains(view.convert(mouse, from: nil))
+        let inside = owner?.keyboardMirrorHides(self) != true && contains(view.convert(mouse, from: nil))
         if !dragging { panel.ignoresMouseEvents = !inside }
         if inside && !pointerInside { hovered() }
         pointerInside = inside
@@ -997,7 +997,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var automaticMeeting = false
     private var disabledAutomatic: Set<String> = []
     private var automaticHistory: [String: Double] = [:]
-    private lazy var mainPanel = MainPanelWindow(owner: self)
+    private var existingPanel: MainPanelWindow?
+    private var mainPanel: MainPanelWindow {
+        if let existingPanel { return existingPanel }
+        let panel = MainPanelWindow(owner: self)
+        existingPanel = panel
+        return panel
+    }
     let updater: AutoUpdater
     private var status: NSStatusItem!
     private var timer: Timer?
@@ -1019,6 +1025,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var typist: Cat?, lastTypistID: String?, lastTypeCheck = 0.0
     private lazy var keyboardMirror = KeyboardMirror()
     private var keyboardDesk: CatPanel?
+    private var deskView: KeyboardDeskView? { keyboardDesk?.contentView as? KeyboardDeskView }
     private var keyboardSeated: KeyboardMirror.Typist?
     private struct DeskMovement {
         let cat: Cat
@@ -1075,7 +1082,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for cat in cats where !settings.bool(forKey: "hidden-\(cat.spec.id)") { cat.panel.orderFrontRegardless() }
         keyboardMirror.canDisplay = { [weak self] in self?.keyboardDeskAllowed == true }
         keyboardMirror.didChange = { [weak self] in
-            self?.keyboardDesk?.contentView?.needsDisplay = true
+            self?.refreshDesk(at: ProcessInfo.processInfo.systemUptime)
+        }
+        keyboardMirror.pointerMoved = { [weak self] point in
+            guard let self, self.keyboardDesk?.isVisible == true, !self.menuOpen else { return }
+            self.deskView?.updatePointer(point)
         }
         if keyboardMirrorEnabled { keyboardMirror.start() }
         pairPanel = CatPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -1348,6 +1359,23 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    var keyboardTheme: KeyboardMirror.Theme {
+        get { keyboardMirror.theme }
+        set {
+            keyboardMirror.theme = newValue
+            existingPanel?.refresh()
+        }
+    }
+
+    @objc private func chooseKeyboardTheme(_ item: NSMenuItem) {
+        if let theme = item.representedObject as? KeyboardMirror.Theme { keyboardTheme = theme }
+    }
+
+    @objc private func closeKeyboardDesk() {
+        setKeyboardMirrorEnabled(false)
+        existingPanel?.refresh()
+    }
+
     var keyboardRequestedCat: KeyboardMirror.Typist {
         KeyboardMirror.Typist(rawValue: settings.string(forKey: KeyboardMirror.actorSetting) ?? "") ?? .gugu
     }
@@ -1366,6 +1394,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func selectKeyboardTypist(_ actor: KeyboardMirror.Typist) {
         guard let cat = cats.first(where: { $0.spec.id == actor.rawValue }), cat.panel.isVisible else { return }
         settings.set(actor.rawValue, forKey: KeyboardMirror.actorSetting)
+        existingPanel?.refresh()
     }
 
     func keyboardMirrorHides(_ cat: Cat) -> Bool {
@@ -1378,58 +1407,91 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func suspendKeyboardDesk() {
         guard keyboardDesk?.isVisible == true || keyboardMovement != nil else { return }
+        deskView?.cancelDrag()
         keyboardDesk?.orderOut(nil)
+        deskView?.scene = nil
         keyboardMovement?.cat.endKeyboardWalk()
         keyboardMovement = nil
+        let wasSeated = keyboardSeated
         keyboardSeated = nil
         keyboardMirror.clear()
-        for cat in cats { cat.view.needsDisplay = true }
+        for cat in cats where cat.spec.id == wasSeated?.rawValue {
+            if !isQuiet { cat.keepOnScreen() }
+            cat.view.needsDisplay = true
+        }
+    }
+
+    private func deskFrame(near cat: Cat) -> CGRect {
+        DeskPlacement.frame(near: cat.panel.frame, scale: settings.double(forKey: "scale"),
+                            screens: NSScreen.screens.map(\.visibleFrame))
     }
 
     private func openKeyboardDesk(near cat: Cat) -> CatPanel {
         if let keyboardDesk { return keyboardDesk }
-        let visible = (cat.panel.screen ?? NSScreen.main)?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1280, height: 800)
-        let scale = settings.double(forKey: "scale")
-        let width = min(350 * scale, visible.width)
-        let height = width * 2 / 3
-        let proposed = cat.panel.frame.midX - width * KeyboardMirror.Typist.gugu.seat
-        let frame = CGRect(x: clamp(proposed, visible.minX, visible.maxX - width),
-                           y: clamp(cat.panel.frame.minY, visible.minY, visible.maxY - height),
-                           width: width, height: height)
+        let frame = deskFrame(near: cat)
         let desk = CatPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
                             backing: .buffered, defer: false)
         desk.isOpaque = false
         desk.backgroundColor = .clear
         desk.isReleasedWhenClosed = false
         desk.hasShadow = false
-        desk.ignoresMouseEvents = true
+        desk.hidesOnDeactivate = false
         desk.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         let view = KeyboardDeskView(frame: CGRect(origin: .zero, size: frame.size))
-        view.drawDesk = { [weak self, weak desk] context, bounds in
-            guard let self, let desk else { return }
-            self.keyboardMirror.draw(in: context, bounds: bounds, actor: self.keyboardSeated,
-                                     screen: desk.screen?.frame ?? frame,
-                                     time: ProcessInfo.processInfo.systemUptime)
+        view.makeMenu = { [weak self] in
+            guard let self else { return nil }
+            let actor = self.keyboardSeated ?? self.keyboardRequestedCat
+            return self.makeMenu(scope: actor == .gugu ? .gugu : .tuantuan)
+        }
+        view.didMoveDesk = { [weak self] frame, finished in
+            guard let self else { return }
+            self.alignSeatedCat(frame)
+            if finished { DeskPlacement.save(frame) }
         }
         desk.contentView = view
         keyboardDesk = desk
         return desk
     }
 
+    private func seatOrigin(_ cat: Cat, in frame: CGRect) -> CGPoint {
+        CGPoint(x: frame.minX + frame.width * DeskPlacement.seat - cat.panel.frame.width / 2,
+                y: frame.minY + frame.height * DeskPlacement.base)
+    }
+
+    private func alignSeatedCat(_ frame: CGRect) {
+        guard let cat = cats.first(where: { $0.spec.id == keyboardSeated?.rawValue }) else { return }
+        cat.panel.setFrameOrigin(seatOrigin(cat, in: frame))
+        cat.panel.ignoresMouseEvents = true
+    }
+
+    private func refreshDesk(at time: Double) {
+        guard let desk = keyboardDesk, desk.isVisible, let view = deskView else { return }
+        view.scene = keyboardMirror.scene(actor: keyboardSeated, screen: desk.screen?.frame ?? desk.frame, time: time)
+        if !menuOpen { view.updatePointer(NSEvent.mouseLocation) }
+    }
+
     private func updateKeyboardDesk(at time: Double) {
         guard keyboardDeskAllowed, keyboardMirror.isListening else { suspendKeyboardDesk(); return }
-        let requested = keyboardRequestedCat
-        let actor = requested
+        advanceKeyboardDesk(at: time)
+    }
+
+    private func advanceKeyboardDesk(at time: Double) {
+        let actor = keyboardRequestedCat
         guard let incoming = cats.first(where: { $0.spec.id == actor.rawValue && $0.panel.isVisible }) else {
             suspendKeyboardDesk()
             return
         }
         let desk = openKeyboardDesk(near: incoming)
-        if !desk.isVisible { desk.orderFrontRegardless() }
-        desk.level = normalLevel
+        if desk.level != normalLevel { desk.level = normalLevel }
+        if !desk.isVisible {
+            desk.setFrame(deskFrame(near: incoming), display: false)
+            DeskPlacement.save(desk.frame)
+            desk.orderFrontRegardless()
+        }
         if IsSecureEventInputEnabled() { keyboardMirror.clear() }
+        defer { refreshDesk(at: time) }
+        guard !menuOpen, deskView?.trackingDrag != true else { return }
         keyboardMirror.followMouse(NSEvent.mouseLocation, at: time)
-        desk.contentView?.needsDisplay = true
 
         if let moving = keyboardMovement {
             guard moving.cat.canWalkToKeyboard else {
@@ -1437,10 +1499,19 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 keyboardMovement = nil
                 return
             }
+            // Re-target if the keyboard was dragged while the next cat was walking in.
+            if let arrival = moving.arriving {
+                let seat = seatOrigin(moving.cat, in: desk.frame)
+                if moving.route.to != seat {
+                    startKeyboardWalk(moving.cat, to: seat, arriving: arrival, at: time)
+                    return
+                }
+            }
             moving.cat.panel.setFrameOrigin(moving.route.position(at: time))
             if moving.route.isFinished(at: time) {
                 moving.cat.endKeyboardWalk()
                 keyboardSeated = moving.arriving
+                alignSeatedCat(desk.frame)
                 moving.cat.view.needsDisplay = true
                 keyboardMovement = nil
                 keyboardMirror.clearMotion()
@@ -1452,19 +1523,21 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let sitting = keyboardSeated, let outgoing = cats.first(where: { $0.spec.id == sitting.rawValue }),
            outgoing.canWalkToKeyboard {
             let from = outgoing.panel.frame
-            let distance = desk.frame.width * 0.48
+            let distance = desk.frame.width * 0.93
             let center = KeyboardWalkRoute.departureX(outgoing: from.midX, incoming: incoming.panel.frame.midX,
                                                        distance: distance)
-            let screen = (outgoing.panel.screen ?? desk.screen)?.visibleFrame ?? desk.frame
-            let x = clamp(center - from.width / 2, screen.minX, max(screen.minX, screen.maxX - from.width))
-            let y = abs(x - from.minX) < 24 ? min(screen.maxY - from.height, from.minY + 85) : from.minY
+            let screen = (desk.screen ?? outgoing.panel.screen)?.visibleFrame ?? desk.frame
+            let left = screen.minX, right = max(left, screen.maxX - from.width)
+            var x = clamp(center - from.width / 2, left, right)
+            if abs(x - from.minX) < distance * 0.72 {
+                x = clamp(from.minX + (center < from.midX ? distance : -distance), left, right)
+            }
+            let y = clamp(desk.frame.minY, screen.minY, screen.maxY - from.height)
             keyboardSeated = nil
             startKeyboardWalk(outgoing, to: CGPoint(x: x, y: y), arriving: nil, at: time)
         } else {
             keyboardSeated = nil
-            let target = CGPoint(x: desk.frame.minX + desk.frame.width * actor.seat - incoming.panel.frame.width / 2,
-                                 y: desk.frame.minY + desk.frame.height * 0.37)
-            startKeyboardWalk(incoming, to: target, arriving: actor, at: time)
+            startKeyboardWalk(incoming, to: seatOrigin(incoming, in: desk.frame), arriving: actor, at: time)
         }
     }
 
@@ -1511,6 +1584,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Fullscreen video, a call, or the "hide in the corner" setting: both cats curl up asleep out of the way.
     /// If there's free room beside the Dock they shrink into it; otherwise they nap behind the windows.
     private func enterQuiet() {
+        suspendKeyboardDesk()
         isQuiet = true
         meeting = nil
         automaticMeeting = false
@@ -1672,6 +1746,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func panelSetSize(_ size: Int) {
         settings.set(Double(size) / 100, forKey: "scale")
         for cat in cats { cat.resize(); cat.savePosition() }
+        if let desk = keyboardDesk, desk.isVisible, let cat = cats.first {
+            let frame = deskFrame(near: cat)
+            desk.setFrame(frame, display: true)
+            alignSeatedCat(frame)
+        }
         if let pair = activePair {
             let old = pairPanel.frame
             let new = pair.size(scale: settings.double(forKey: "scale"))
@@ -1760,9 +1839,20 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if keyboardMirrorEnabled {
             let switches = NSMenu()
             add("打字交班", nil, to: menu).submenu = switches
-            for actor: KeyboardMirror.Typist in [.gugu, .tuantuan] {
+            switches.autoenablesItems = false
+            for actor in KeyboardMirror.Typist.allCases {
                 let item = add("换\(actor.title)", #selector(selectKeyboardActor(_:)), to: switches, value: actor.rawValue)
                 item.state = keyboardRequestedCat == actor ? .on : .off
+                item.isEnabled = panelCatVisible(actor.rawValue)
+            }
+            if scope != nil {
+                let themes = NSMenu()
+                add("键盘配色", nil, to: menu).submenu = themes
+                for theme in KeyboardMirror.Theme.allCases {
+                    let item = add(theme.title, #selector(chooseKeyboardTheme(_:)), to: themes, value: theme)
+                    item.state = keyboardTheme == theme ? .on : .off
+                }
+                _ = add("关闭逐键同步", #selector(closeKeyboardDesk), to: menu)
             }
         }
         menu.addItem(.separator())
@@ -1800,6 +1890,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         paused.toggle()
     }
     func resetPositions() {
+        suspendKeyboardDesk()
+        settings.removeObject(forKey: DeskPlacement.positionKey)
         if placement == "corner" { settings.set("top", forKey: "placement"); pairPanel.level = normalLevel }
         if isQuiet { leaveQuiet() }
         let vis = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
@@ -1812,8 +1904,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
     @objc private func screensChanged() {
+        if let desk = keyboardDesk, desk.isVisible, let cat = cats.first {
+            let frame = deskFrame(near: cat)
+            desk.setFrame(frame, display: true)
+            alignSeatedCat(frame)
+        }
         if isQuiet { enterQuiet(); return }
-        for cat in cats { cat.keepOnScreen(); cat.savePosition() }
+        for cat in cats where !keyboardMirrorHides(cat) { cat.keepOnScreen(); cat.savePosition() }
     }
     @objc private func quit() { NSApp.terminate(nil) }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

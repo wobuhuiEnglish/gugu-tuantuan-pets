@@ -21,6 +21,7 @@ waited=0
 [[ "$pid" =~ ^[0-9]+$ && "$pid" -gt 1 && "$target" == /*.app &&
    "$staged" == */verified-*/赛博儿的.app && "$cache" == */"$version" &&
    "$version" =~ ^[0-9]+(\.[0-9]+)*$ && -n "$requirement" ]] || exit 1
+started=$(/bin/ps -p "$pid" -o lstart= 2>/dev/null)
 [[ -d "$target/Contents" && ! -L "$target" && ! -L "$target/Contents" ]] || exit 1
 
 cleanup() {
@@ -48,27 +49,45 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
-# Match the exact executable and its start time before sending a timeout signal.
-# A reused PID, or an independent CatPets instance, is left alone.
+# A launch through an alias can give ps a different path from Bundle.main.
+# Wait by PID and start time, even when comm cannot be resolved.
 matches_pid() {
-    [[ "$(/bin/ps -ww -p "$pid" -o comm= 2>/dev/null)" == "$target/Contents/MacOS/CatPets" &&
-       "$(/bin/ps -p "$pid" -o lstart= 2>/dev/null)" == "$started" ]]
+    local current
+    kill -0 "$pid" 2>/dev/null || return 1
+    current=$(/bin/ps -p "$pid" -o lstart= 2>/dev/null)
+    if [[ -z "$current" || -z "$started" ]]; then
+        kill -0 "$pid" 2>/dev/null
+        return
+    fi
+    [[ "$current" == "$started" ]]
 }
 
-started=$(/bin/ps -p "$pid" -o lstart= 2>/dev/null)
+# Require positive identification before a timeout signal. An exit racing the
+# signal is a successful wait and must still allow the relaunch.
+signal_old() {
+    local comm
+    comm=$(/bin/ps -ww -p "$pid" -o comm= 2>/dev/null)
+    matches_pid || return 0
+    if [[ -z "$started" || ! "$comm" -ef "$target/Contents/MacOS/CatPets" ]]; then
+        ! matches_pid
+        return
+    fi
+    /bin/kill "-$1" "$pid" 2>/dev/null || ! matches_pid
+}
+
 for ((i = 0; i < 100; ++i)); do
     matches_pid || break
     /bin/sleep 0.1
 done
 if matches_pid; then
-    /bin/kill -TERM "$pid" || exit 1
+    signal_old TERM || exit 1
     for ((i = 0; i < 30; ++i)); do
         matches_pid || break
         /bin/sleep 0.1
     done
 fi
 if matches_pid; then
-    /bin/kill -KILL "$pid" || exit 1
+    signal_old KILL || exit 1
     for ((i = 0; i < 20; ++i)); do
         matches_pid || break
         /bin/sleep 0.1

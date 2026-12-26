@@ -94,6 +94,8 @@ final class MainPanelModel: ObservableObject {
 }
 
 final class MainPanelWindow {
+    static let footerHeight: CGFloat = 40
+    static let minimumSize = NSSize(width: 665, height: 450 + footerHeight)
     private let window: NSWindow
     private let model: MainPanelModel
 
@@ -103,7 +105,7 @@ final class MainPanelWindow {
         window = NSWindow(contentViewController: host)
         window.title = "赛博儿的"
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-        window.contentMinSize = NSSize(width: 665, height: 450)
+        window.contentMinSize = Self.minimumSize
         window.setContentSize(NSSize(width: 760, height: 560))
         window.titleVisibility = .hidden
         window.isReleasedWhenClosed = false
@@ -118,6 +120,8 @@ final class MainPanelWindow {
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
+
+    func refresh() { model.refresh() }
 
     func capture(to url: URL) {
         guard let view = window.contentView,
@@ -152,7 +156,7 @@ private struct MainPanelView: View {
             }
             updateFooter
         }
-        .frame(minWidth: 665, minHeight: 450)
+        .frame(minWidth: MainPanelWindow.minimumSize.width, minHeight: MainPanelWindow.minimumSize.height)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(canvas)
         .tint(tint)
@@ -162,6 +166,7 @@ private struct MainPanelView: View {
     private var updateFooter: some View {
         HStack(spacing: 10) {
             if let title = updater.readyTitle {
+                Spacer(minLength: 0)
                 Button {
                     model.owner?.installUpdate()
                 } label: {
@@ -170,11 +175,11 @@ private struct MainPanelView: View {
                                                        : Color(red: 0.06, green: 0.53, blue: 0.30))
                             .frame(width: 8, height: 8)
                             .accessibilityHidden(true)
-                        Text(title).font(.system(size: 12, weight: .semibold))
+                        Text(title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
                     }
                     .foregroundStyle(.primary)
                     .padding(.horizontal, 14)
-                    .frame(height: 25)
+                    .frame(minWidth: 268, minHeight: 28)
                     .background(wash.opacity(updateHovered ? 1 : 0.65), in: Capsule())
                     .overlay(Capsule().strokeBorder(tint.opacity(updateHovered ? 0.65 : 0.30)))
                     .contentShape(Capsule())
@@ -196,7 +201,7 @@ private struct MainPanelView: View {
         }
         .font(.system(size: 11))
         .padding(.horizontal, 20)
-        .frame(height: 35)
+        .frame(height: MainPanelWindow.footerHeight)
         .background(alignment: .top) { Rectangle().fill(rule).frame(height: 1) }
     }
 
@@ -458,6 +463,14 @@ private struct MainPanelView: View {
                             get: { model.owner?.keyboardMirrorEnabled == true },
                             set: { model.owner?.setKeyboardMirrorEnabled($0); model.refresh() }
                         ))
+                        Picker("键盘配色", selection: Binding(
+                            get: { model.owner?.keyboardTheme ?? .ivory },
+                            set: { model.owner?.keyboardTheme = $0 }
+                        )) {
+                            ForEach(KeyboardMirror.Theme.allCases, id: \.self) { theme in
+                                Text(theme.title).tag(theme)
+                            }
+                        }
                         if let owner = model.owner, owner.keyboardMirrorEnabled {
                             HStack {
                                 Text("手动交班")
