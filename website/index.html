@@ -1,0 +1,434 @@
+<!doctype html>
+<html lang="zh-CN" data-type="software" data-radius="round" data-ground="sand" data-buttons="arrow" data-motion>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>赛博儿的：Mac 与安卓上的桌面宠物猫</title>
+<meta name="description" content="谷谷和团团是两只手绘小猫，住在你的 Mac 桌面和安卓手机上。在 Mac 上，你敲哪个键，猫就按哪个键。免费开源。">
+<meta property="og:type" content="website">
+<meta property="og:title" content="赛博儿的：陪你打字的桌面宠物猫">
+<meta property="og:description" content="两只手绘小猫谷谷和团团，在 Mac 上陪你打字，也能住进安卓手机。">
+<meta property="og:image" content="assets/img/app-icon-256.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="assets/img/favicon-64.png" type="image/png" sizes="64x64">
+<link rel="icon" href="assets/img/favicon-32.png" type="image/png" sizes="32x32">
+<link rel="apple-touch-icon" href="assets/img/apple-touch-icon.png">
+<meta name="theme-color" content="#fbf7f1" id="theme-color">
+<!-- <link rel="canonical" href="https://（主人的域名）/"> 绑定域名后再打开 -->
+<meta name="site-kind" content="software">
+<meta name="page-type" content="software">
+<!-- 主题：先读访客上次的选择，再看系统偏好；在首帧之前定好，避免闪白 -->
+<script>(function(){try{var t=localStorage.getItem('sbd-theme');if(t!=='light'&&t!=='dark'){t=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'}document.documentElement.dataset.theme=t;document.documentElement.dataset.tone=t;document.getElementById('theme-color').content=t==='dark'?'#1c1917':'#fbf7f1'}catch(e){}})()</script>
+<link rel="preload" href="assets/fonts/gabarito-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/system.css">
+<link rel="stylesheet" href="assets/ui/cards.css">
+<link rel="stylesheet" href="assets/motion/motion.css">
+<link rel="stylesheet" href="assets/layout/layout.css">
+<link rel="stylesheet" href="assets/icons/icon.css">
+<style>
+@font-face { font-family: "Gabarito"; font-style: normal; font-weight: 400 600; font-display: swap; src: url(assets/fonts/gabarito-latin.woff2) format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "Figtree"; font-style: normal; font-weight: 400 600; font-display: swap; src: url(assets/fonts/figtree-latin.woff2) format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+:root {
+  --p-bg: #fbf7f1; --p-surface: #f3ece2; --p-ink: #2a2420; --p-muted: #6e645c;
+  --p-accent: #b8475f; --p-accent-ink: #fbf7f1; --p-action: #b8475f; --p-action-ink: #fbf7f1;
+  --p-inv-bg: #2a2420; --p-inv-surface: #36302c; --p-inv-ink: #fbf7f1; --p-inv-muted: #a5a09a;
+  --p-inv-accent: #fbf7f1; --p-inv-accent-ink: #2a2420; --p-inv-action: #fbf7f1; --p-inv-action-ink: #2a2420;
+  --font-display: "Gabarito", "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+  --font-text: "Figtree", "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --display-weight: 500;
+  --display-tracking: -0.02em;
+  --display-tracking-xl: -0.03em;
+  --ly-scale: 0.98;
+}
+</style>
+<link rel="stylesheet" href="assets/site.css">
+<script>document.documentElement.classList.add('m-enter');setTimeout(()=>document.documentElement.classList.add('m-enter-done'),700)</script>
+<script>document.documentElement.classList.add('mo-js');setTimeout(()=>document.documentElement.classList.add('mo-safe'),2500)</script>
+<link rel="modulepreload" href="assets/moments/moments.js">
+<link rel="modulepreload" href="assets/moments/lib.js">
+<link rel="modulepreload" href="assets/moments/pinned-chapters/moment.js">
+</head>
+<body>
+<!-- type: software（macOS 与安卓桌面宠物应用）
+     deal: hero split（需求指定左文案、右在线试玩舞台；发牌器给的是 product，因主人已定版式未采用）, nav nav-mega, close close-type,
+           footer footer-statement, rhythm space, buttons arrow, mark 换成 App 自己的图标, grounds 无（暖沙色只用在页脚）
+     palette: brand（奶油底 #fbf7f1、暖墨 #2a2420、玫瑰陶土 #b8475f：取自 App 图标的奶油猫窝与粉键盘，主人定的明亮治愈暖系）
+     type: gabarito（Gabarito + Figtree 本地自托管，中文走系统字体：国内打不开 Google Fonts）
+     moments: pinned-chapters 在 #features -->
+<header class="nav">
+  <div class="wrap nav__bar">
+    <a class="skip-link" href="#top">跳到正文</a>
+    <a class="nav__logo" href="#top"><img src="assets/img/app-icon-256.png" alt="" width="32" height="32">赛博儿的</a>
+    <nav class="nav__links" aria-label="主导航">
+      <div class="nav__item"><a class="nav__link" href="#top">在线试玩</a></div>
+      <div class="nav__item">
+        <a class="nav__link" href="#cats">动作展厅 <svg class="chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
+        <div class="nav__menu">
+          <div class="wrap grid">
+            <div class="menu-col span-3">
+              <p class="t-label">谷谷</p>
+              <a href="#cats" data-pick="gugu:yawn">打个哈欠<span>张大嘴，眯眼伸脖子</span></a>
+              <a href="#cats" data-pick="gugu:laptop-sit">坐在笔记本上<span>压住你的触控板</span></a>
+              <a href="#cats" data-pick="gugu:belly-groom">舔舔肚皮<span>低头认真洗肚子</span></a>
+            </div>
+            <div class="menu-col span-3">
+              <p class="t-label">团团</p>
+              <a href="#cats" data-pick="tuantuan:paw">站起来够一够<span>后腿站直伸爪子</span></a>
+              <a href="#cats" data-pick="tuantuan:groom">洗把脸<span>舔爪子再抹脸</span></a>
+              <a href="#cats" data-pick="tuantuan:rollover">仰躺露肚皮<span>四脚朝天翻过来</span></a>
+            </div>
+            <a class="menu-card span-3 start-10" href="#cats" data-pick="pair:sleephug">
+              <div class="panel menu-card__cats"><img src="assets/img/menu-sleephug.webp" alt="谷谷和团团在圆猫窝里抱成一团睡觉" width="176" height="180" loading="lazy"></div>
+              <span class="t-card">抱着睡</span>
+              <span class="t-small muted">两只猫在圆窝里团成一个圈</span>
+            </a>
+          </div>
+        </div>
+      </div>
+      <div class="nav__item"><a class="nav__link" href="#features">功能</a></div>
+      <div class="nav__item"><a class="nav__link" href="#download">多端下载</a></div>
+      <div class="nav__item"><a class="nav__link" href="#install">安装指南</a></div>
+    </nav>
+    <span class="theme-wrap"><button class="theme-btn" type="button" aria-label="切换到深色模式" data-theme-btn>
+      <svg class="theme-btn__sun" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.6"/><path d="M10 1.8v2.1M10 16.1v2.1M1.8 10h2.1M16.1 10h2.1M4.2 4.2l1.5 1.5M14.3 14.3l1.5 1.5M4.2 15.8l1.5-1.5M14.3 5.7l1.5-1.5"/></svg>
+      <svg class="theme-btn__moon" viewBox="0 0 20 20" aria-hidden="true"><path d="M16.2 12.6A6.6 6.6 0 0 1 7.4 3.8a6.6 6.6 0 1 0 8.8 8.8Z"/></svg>
+    </button></span>
+    <div class="nav__actions">
+      <a class="nav__link nav__gh" href="https://github.com/wobuhuiEnglish/gugu-tuantuan-pets" aria-label="GitHub 仓库"><img src="assets/icons/github.svg" alt="" width="20" height="20" class="ic-ink" loading="lazy"><span class="nav__gh-text">GitHub</span></a>
+      <a class="btn btn--primary" href="#download">下载赛博儿的</a>
+    </div>
+    <button class="nav__toggle" type="button" aria-expanded="false" aria-label="菜单">
+      <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M2 5h14M2 13h14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </div>
+</header>
+
+<main id="top">
+  <!-- HERO：左边一句话说清是什么，右边是真能玩的舞台（App 里「键盘镜像」的同一套身体、爪子素材） -->
+  <section class="hero hero--split" data-enter aria-labelledby="hero-h">
+    <div class="wrap"><div class="hero-text grid hero__grid">
+      <div class="hero__text span-5">
+        <p class="hero__kicker">macOS 与安卓 · 免费开源</p>
+        <h1 id="hero-h">陪你打字的<br>Mac 桌面宠物猫</h1>
+        <p class="hero__lead">谷谷和团团是两只手绘小猫，住在 Mac 桌面和安卓手机上。在 Mac 上，你敲哪个键，猫就按哪个键；你停下来，它们自己睡觉、吃饭、互相舔毛。</p>
+        <div class="btn-row">
+          <a class="btn btn--primary" href="#download" data-dl-primary>查看多端下载</a>
+          <a class="btn btn--secondary" href="#install">看安装指南</a>
+        </div>
+        <p class="hero__meta t-small muted" data-dl-primary-meta>Apple Silicon 与 Intel 通用 · macOS 13 起</p>
+      </div>
+      <div class="hero__media span-6 start-7 play" id="play" data-play data-kb="pink" data-cat="gugu" data-mode="type">
+        <div class="play__bar">
+          <div class="seg" role="group" aria-label="选一只猫">
+            <button type="button" class="seg__btn" aria-pressed="true" data-cat-btn="gugu">谷谷</button>
+            <button type="button" class="seg__btn" aria-pressed="false" data-cat-btn="tuantuan">团团</button>
+          </div>
+          <div class="swatches" role="group" aria-label="键盘配色">
+            <button type="button" class="swatch" data-kb-btn="pink" aria-pressed="true" aria-label="元气粉"><span class="swatch__dot"></span><span class="swatch__name">元气粉</span></button>
+            <button type="button" class="swatch" data-kb-btn="cream" aria-pressed="false" aria-label="奶白复古"><span class="swatch__dot"></span><span class="swatch__name">奶白复古</span></button>
+            <button type="button" class="swatch" data-kb-btn="graphite" aria-pressed="false" aria-label="深空灰"><span class="swatch__dot"></span><span class="swatch__name">深空灰</span></button>
+          </div>
+        </div>
+        <div class="play__scene" aria-live="off">
+          <div class="play__desk">
+            <img class="play__body" data-body src="assets/cats/mirror/gugu-body.webp" srcset="assets/cats/mirror/gugu-body-360.webp 255w, assets/cats/mirror/gugu-body.webp 510w" sizes="(max-width: 639px) 150px, (max-width: 1023px) 200px, 380px" alt="谷谷坐在键盘后面" width="510" height="720" fetchpriority="high">
+            <img class="play__act" data-act alt="" hidden>
+          </div>
+          <div class="kb" data-kbd role="group" aria-label="紧凑小键盘：直接敲实体键盘，或用鼠标点键帽">
+            <img class="paw paw--l" data-paw="l" src="assets/cats/mirror/typing-paw.webp" alt="" width="186" height="200">
+            <img class="paw paw--r" data-paw="r" src="assets/cats/mirror/typing-paw.webp" alt="" width="186" height="200">
+            <div class="kb__bubble" data-bubble aria-hidden="true"></div>
+            <div class="kb__rows" data-rows></div>
+          </div>
+          <p class="play__hint" data-hint>直接敲键盘，<br>或点一下键帽</p>
+          <p class="sr-only" role="status" data-live></p>
+        </div>
+        <div class="play__acts" role="group" aria-label="试播动作">
+          <button type="button" class="chip" data-play-act="idle">待机</button>
+          <button type="button" class="chip" data-play-act="yawn">打哈欠</button>
+          <button type="button" class="chip" data-play-act="belly">翻肚皮</button>
+          <button type="button" class="chip" data-play-act="pair:sleephug">贴贴睡觉</button>
+          <button type="button" class="chip" data-play-act="pair:eatback">一起吃饭</button>
+          <button type="button" class="chip" data-play-act="pair:lick">舔毛</button>
+        </div>
+      </div>
+    </div></div>
+  </section>
+
+  <!-- 角色档案与动作展厅：三张卡，各自循环播放 App 里的真实透明帧，点下面的动作名切换 -->
+  <section class="section" id="cats" aria-labelledby="cats-h">
+    <div class="wrap">
+      <div class="section-head">
+        <h2 id="cats-h">谷谷和团团。<span class="muted">银灰虎斑胖猫和纯白小猫。</span></h2>
+      </div>
+      <div class="grid cats-grid">
+        <article class="card card--open span-4 cat-card" data-gallery="gugu">
+          <div class="panel cat-card__stage" role="img" aria-label="谷谷待机" data-gallery-stage><img data-gallery-img alt="" width="326" height="400" loading="lazy"></div>
+          <div class="cat-card__body">
+            <h3>谷谷</h3>
+            <p>圆脸胖虎斑，橄榄绿眼睛，白胸白爪。最会揣手，也爱一屁股坐在笔记本上。</p>
+            <div class="chips" role="group" aria-label="谷谷的动作">
+              <button type="button" class="chip" data-g="idle" aria-pressed="true">待机</button>
+              <button type="button" class="chip" data-g="yawn">打个哈欠</button>
+              <button type="button" class="chip" data-g="belly">露肚皮</button>
+              <button type="button" class="chip" data-g="stretch">伸个懒腰</button>
+              <button type="button" class="chip" data-g="laptop-sit">坐在笔记本上</button>
+              <button type="button" class="chip" data-g="walk">去溜达</button>
+              <button type="button" class="chip" data-g="belly-groom">舔舔肚皮</button>
+            </div>
+          </div>
+        </article>
+        <article class="card card--open span-4 cat-card" data-gallery="tuantuan">
+          <div class="panel cat-card__stage" role="img" aria-label="团团待机" data-gallery-stage><img data-gallery-img alt="" width="250" height="400" loading="lazy"></div>
+          <div class="cat-card__body">
+            <h3>团团</h3>
+            <p>纯白小猫，淡粉耳朵，头顶一道浅灰细纹。会站起来够东西，洗完脸就仰面躺下。</p>
+            <div class="chips" role="group" aria-label="团团的动作">
+              <button type="button" class="chip" data-g="idle" aria-pressed="true">待机</button>
+              <button type="button" class="chip" data-g="paw">站起来够一够</button>
+              <button type="button" class="chip" data-g="groom">洗把脸</button>
+              <button type="button" class="chip" data-g="rollover">仰躺露肚皮</button>
+              <button type="button" class="chip" data-g="belly">露肚皮</button>
+            </div>
+          </div>
+        </article>
+        <article class="card card--open span-4 cat-card" data-gallery="pair">
+          <div class="panel cat-card__stage" role="img" aria-label="谷谷和团团抱着睡" data-gallery-stage><img data-gallery-img alt="" width="390" height="400" loading="lazy"></div>
+          <div class="cat-card__body">
+            <h3>两只一起</h3>
+            <p>桌面上闲久了，两只猫会凑到一块：抱着睡、背对背开饭，谷谷还会给团团舔脖子。</p>
+            <div class="chips" role="group" aria-label="双猫互动">
+              <button type="button" class="chip" data-g="sleephug" aria-pressed="true">抱着睡</button>
+              <button type="button" class="chip" data-g="eatback">开饭</button>
+              <button type="button" class="chip" data-g="lick">给团团舔毛</button>
+              <button type="button" class="chip" data-g="cushion">趴在垫子上</button>
+              <button type="button" class="chip" data-g="side">并排趴着</button>
+            </div>
+          </div>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- pinned-chapters（moments.md）：两屏高，四步依次展开，右侧一个画框切换 -->
+  <section class="section" id="features" style="--h: 2" data-moment="pinned-chapters" aria-labelledby="features-h">
+    <div class="wrap mo-pc__grid">
+      <div class="mo-pc__text">
+        <h2 id="features-h">它在桌面上做的四件事</h2>
+        <ol class="mo-pc__steps">
+          <li class="mo-pc__step">
+            <h3>逐键亮灯，键名浮在爪边</h3>
+            <p>紧凑扁平小键盘跟着你的实体键盘走：你按 A，猫就按 A，A 键亮起，键名从爪子旁边冒出来。外接键盘也认。</p>
+            <figure class="mo-pc__visual fv fv--photo"><img src="assets/img/kb-a.webp" alt="谷谷右爪按下粉色小键盘上的 A 键，键帽亮起，上方浮出 A" width="640" height="640" loading="lazy"></figure>
+          </li>
+          <li class="mo-pc__step">
+            <h3>拖到哪儿就待在哪儿</h3>
+            <p>按住猫拖到屏幕任意位置，右键弹出菜单。猫身边的透明区域点得穿；全屏看片或开会共享屏幕时，它自己躲开。</p>
+            <figure class="mo-pc__visual fv fv--desk" role="img" aria-label="Mac 桌面上，团团趴在窗口边，旁边弹出右键菜单：记一笔、待办、剪贴板历史、打开主面板、退出">
+              <div class="fv-desk ui ui-mock">
+                <div class="fv-win"><span class="fv-win__dots"><i></i><i></i><i></i></span><span class="fv-win__line w70"></span><span class="fv-win__line w90"></span><span class="fv-win__line w60"></span><span class="fv-win__line w80"></span></div>
+                <img class="fv-desk__cat" src="assets/img/mock-tuantuan.webp" alt="" width="151" height="240" loading="lazy">
+                <ul class="fv-menu" aria-hidden="true"><li>记一笔</li><li>待办</li><li>剪贴板历史</li><li class="sep">打开主面板</li><li>退出</li></ul>
+              </div>
+            </figure>
+          </li>
+          <li class="mo-pc__step">
+            <h3>Mac 后台更新，小米悬浮窗贴边半藏</h3>
+            <p>Mac 版在后台下载新版本并校验，菜单栏亮起绿点后点「重启更新」。小米手机上是真悬浮窗，拖到屏幕边会藏起半个身子。</p>
+            <figure class="mo-pc__visual fv fv--update" role="img" aria-label="左边是 Mac 菜单栏里的赛博儿的图标带着绿点，下拉里写着重启更新；右边是小米手机，谷谷贴在屏幕右边只露出半个身子">
+              <div class="fv-update ui ui-mock">
+                <div class="fv-mac">
+                  <div class="fv-mac__bar"><span class="fv-mac__app"><img src="assets/img/favicon-64.png" alt="" width="18" height="18" loading="lazy"><i class="fv-dot"></i></span><span class="fv-mac__clock">周五 17:20</span></div>
+                  <div class="fv-mac__drop"><p class="fv-mac__title">新版本已下载</p><p class="fv-mac__sub">已校验 SHA256 与签名</p><span class="fv-mac__btn"><i class="fv-dot"></i>重启更新</span></div>
+                </div>
+                <div class="fv-phone"><div class="fv-phone__screen"><span class="fv-phone__notch"></span><img class="fv-phone__cat" src="assets/img/mock-gugu.webp" alt="" width="124" height="150" loading="lazy"></div></div>
+              </div>
+            </figure>
+          </li>
+          <li class="mo-pc__step">
+            <h3>顺手的轻工具</h3>
+            <p>记一笔、待办和剪贴板历史都在右键菜单里。接外接键盘时可以改键、一键恢复默认，鼠标保留传统滚轮方向。</p>
+            <figure class="mo-pc__visual fv fv--tools" role="img" aria-label="赛博儿的主面板：待办三条、剪贴板历史两条、外接键盘改键和传统滚轮开关">
+              <div class="fv-tools ui ui-mock">
+                <div class="fv-tools__col">
+                  <p class="fv-tools__h">记一笔</p>
+                  <p class="fv-note">下班路上给谷谷带罐头</p>
+                  <p class="fv-tools__h">待办</p>
+                  <p class="fv-todo is-done"><i></i>给团团换猫砂</p>
+                  <p class="fv-todo"><i></i>周报发给组长</p>
+                  <p class="fv-todo"><i></i>下午三点评审会</p>
+                  <p class="fv-tools__h">剪贴板历史</p>
+                  <p class="fv-clip">猫咪照片：周末发给朋友</p>
+                  <p class="fv-clip">附近宠物店周六开门时间</p>
+                </div>
+                <div class="fv-tools__col">
+                  <p class="fv-tools__h">外接键盘</p>
+                  <p class="fv-row"><span>Option 与 Command 互换</span><i class="fv-switch is-on"></i></p>
+                  <p class="fv-row"><span>传统滚轮方向</span><i class="fv-switch is-on"></i></p>
+                  <p class="fv-row"><span>恢复默认键位</span><span class="fv-link">恢复</span></p>
+                  <img class="fv-tools__cat" src="assets/img/mock-laptop.webp" alt="" width="167" height="180" loading="lazy">
+                </div>
+              </div>
+            </figure>
+          </li>
+        </ol>
+      </div>
+      <div class="mo-pc__visuals frame"></div>
+    </div>
+  </section>
+
+  <!-- 多端下载：当前版本和下载渠道在 download-config.js 中维护 -->
+  <section class="section" id="download" aria-labelledby="download-h">
+    <div class="wrap">
+      <div class="section-head">
+        <h2 id="download-h">下载赛博儿的。<span class="muted">免费开源。</span></h2>
+        <p class="dl-status"><a class="link" href="https://github.com/wobuhuiEnglish/gugu-tuantuan-pets/releases" data-dl-releases>查看 GitHub 已发布版本</a></p>
+      </div>
+      <div class="grid dl-layout">
+        <div class="span-6 dl-side">
+          <ul class="dl-list">
+            <li class="dl-row" data-dl-card="macos">
+              <div class="dl-row__main">
+                <h3><img class="dl-row__ic ic-ink" src="assets/icons/apple.svg" alt="" width="24" height="24" loading="lazy">macOS 桌面版</h3>
+                <p class="dl-row__flag" data-dl-flag hidden>适合你这台设备</p>
+                <p class="dl-row__note" data-dl-note>Apple Silicon 与 Intel 通用，macOS 13 及以上</p>
+                <span class="dl-soon" data-dl-pending hidden>安装包暂未开放下载</span>
+                <div class="dl-row__files" data-dl-files hidden></div>
+                <div class="dl-row__mirrors" data-dl-mirrors hidden></div>
+              </div>
+            </li>
+            <li class="dl-row" data-dl-card="android">
+              <div class="dl-row__main">
+                <h3><img class="dl-row__ic" src="assets/icons/android.svg" alt="" width="24" height="24" loading="lazy">Android 手机版</h3>
+                <p class="dl-row__flag" data-dl-flag hidden>适合你这台设备</p>
+                <p class="dl-row__note" data-dl-note>Android 8.0 及以上，优先适配小米 HyperOS / MIUI</p>
+                <span class="dl-soon" data-dl-pending hidden>安装包暂未开放下载</span>
+                <div class="dl-row__files" data-dl-files hidden></div>
+                <div class="dl-row__mirrors" data-dl-mirrors hidden></div>
+              </div>
+            </li>
+            <li class="dl-row is-planned" data-dl-card="windows">
+              <div class="dl-row__main">
+                <h3><svg class="dl-row__ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="8" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><rect x="13" y="13" width="8" height="8" rx="1.5"/></svg>Windows 桌面版</h3>
+                <p class="dl-row__flag" data-dl-flag hidden>适合你这台设备</p>
+                <p class="dl-row__note">规划中，出包后会放在这里。</p>
+              </div>
+            </li>
+            <li class="dl-row is-planned" data-dl-card="ios">
+              <div class="dl-row__main">
+                <h3><img class="dl-row__ic ic-ink" src="assets/icons/apple.svg" alt="" width="24" height="24" loading="lazy">iPhone 与 iPad 版</h3>
+                <p class="dl-row__flag" data-dl-flag hidden>适合你这台设备</p>
+                <p class="dl-row__note">规划中。iOS 不支持常驻桌面的悬浮窗。</p>
+              </div>
+            </li>
+          </ul>
+        </div>
+        <div class="panel dl-visual span-6 start-7" role="img" aria-label="赛博儿的 App 图标，旁边谷谷和团团趴在圆垫子上">
+          <img class="dl-visual__icon" src="assets/img/app-icon-256.png" alt="" width="128" height="128" loading="lazy">
+          <img class="dl-visual__cats" src="assets/cats/pair/cushion/0.webp" alt="" width="420" height="291" loading="lazy">
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 安装与权限：分 Tab，左边步骤、右边对应的设置界面 -->
+  <section class="section" id="install" aria-labelledby="install-h">
+    <div class="wrap grid grid--top">
+      <div class="span-5">
+        <div class="section-head">
+          <h2 id="install-h">安装与权限</h2>
+          <p>选你的设备，按下面四步安装并开启所需权限。</p>
+        </div>
+        <div class="tabs" role="tablist" aria-label="选择设备">
+          <button class="tab" type="button" role="tab" id="tab-mac" aria-selected="true" aria-controls="panel-mac screen-mac">macOS</button>
+          <button class="tab" type="button" role="tab" id="tab-and" aria-selected="false" aria-controls="panel-and screen-and">小米与安卓</button>
+        </div>
+        <div class="install-panels">
+          <div role="tabpanel" id="panel-mac" aria-labelledby="tab-mac">
+            <ol class="steps-list">
+              <li><b>双击 .pkg 一键安装</b>打开 GuguTuantuan-Installer.pkg，按提示点「继续」和「安装」，App 会装进「应用程序」。</li>
+              <li><b>第一次打开</b>如果安装包或 App 提示无法验证开发者，到「系统设置 › 隐私与安全性」点「仍要打开」。</li>
+              <li><b>开启逐键同步</b>在 App 里开启逐键同步，再按提示到「隐私与安全性 › 输入监控」允许「赛博儿的」。旧版升级后可能需要重授一次。</li>
+              <li><b>后台自动更新</b>App 会在后台通过 GitHub 静默检查、下载和校验更新；看到菜单栏绿点，点「重启更新」才会应用新版。</li>
+            </ol>
+          </div>
+          <div role="tabpanel" id="panel-and" aria-labelledby="tab-and" hidden>
+            <ol class="steps-list">
+              <li><b>安装 APK</b>打开下载的安卓版 APK，若系统提示，允许当前浏览器或文件管理器「安装未知应用」。</li>
+              <li><b>允许悬浮窗</b>打开 App，点「开启桌宠」，按系统提示允许「显示在其他应用的上层」，然后返回。</li>
+              <li><b>按需开启通知和自启动</b>通知权限用于从通知栏控制猫咪；小米用户可在 App 的「自启动管理」里开启自启动。</li>
+              <li><b>减少后台被清理</b>小米用户可点「放宽电池限制」，将省电策略设为「无限制」，并在最近任务中给 App 加锁。</li>
+            </ol>
+          </div>
+        </div>
+      </div>
+      <div class="span-6 start-7 install-screen">
+        <div class="frame install-frame" id="screen-mac" role="img" aria-label="macOS 系统设置的输入监控页，赛博儿的的开关已打开">
+          <div class="set ui ui-mock">
+            <div class="set__side"><p>无线局域网</p><p>蓝牙</p><p>通知</p><p class="is-on">隐私与安全性</p><p>桌面与程序坞</p><p>键盘</p></div>
+            <div class="set__main">
+              <p class="set__crumb">隐私与安全性 › 输入监控</p>
+              <p class="set__lead">允许下面的 App 监控键盘输入，即使在使用其他 App 时。</p>
+              <div class="set__list">
+                <p class="set__row"><img src="assets/img/favicon-64.png" alt="" width="28" height="28" loading="lazy"><span>赛博儿的</span><i class="fv-switch is-on"></i></p>
+                <p class="set__row"><span class="set__ph"></span><span>终端</span><i class="fv-switch"></i></p>
+                <p class="set__row"><span class="set__ph"></span><span>输入法</span><i class="fv-switch is-on"></i></p>
+              </div>
+              <img class="set__cat" src="assets/img/mock-stretch.webp" alt="" width="154" height="200" loading="lazy">
+            </div>
+          </div>
+        </div>
+        <div class="frame install-frame" id="screen-and" role="img" aria-label="小米手机的应用管理页，赛博儿的的显示悬浮窗、自启动已打开，省电策略为无限制" hidden>
+          <div class="mi">
+            <div class="mi__phone ui ui-mock">
+              <p class="mi__title">赛博儿的</p>
+              <p class="mi__row"><span>显示悬浮窗</span><i class="fv-switch is-on"></i></p>
+              <p class="mi__row"><span>自启动</span><i class="fv-switch is-on"></i></p>
+              <p class="mi__row"><span>省电策略</span><span class="mi__val">无限制</span></p>
+              <p class="mi__row"><span>通知管理</span><span class="mi__val">已允许</span></p>
+              <img class="mi__cat" src="assets/img/mock-paw.webp" alt="" width="138" height="220" loading="lazy">
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="footer closing footer--statement" id="contact" aria-labelledby="close-h">
+  <div class="wrap">
+    <div class="closing__cta close--type">
+      <div class="section-head">
+        <h2 id="close-h">把谷谷和团团接到你的桌面上</h2>
+        <p class="t-small muted">免费开源。Mac 版装好后会自己检查更新。</p>
+      </div>
+      <a class="btn btn--primary" href="#download">下载赛博儿的</a>
+      <img class="close__cats" src="assets/cats/pair/side/0.webp" alt="谷谷和团团并排趴着" width="420" height="206" loading="lazy">
+    </div>
+    <div class="closing__links">
+      <div class="grid">
+        <div class="span-4 stack-4">
+          <a class="nav__logo" href="#top"><img src="assets/img/app-icon-256.png" alt="" width="32" height="32">赛博儿的</a>
+          <p class="footer__lede">两只手绘小猫的桌面宠物，macOS 与安卓版。</p>
+        </div>
+        <div class="span-2 start-7 footer__col"><h3>看看</h3><ul><li><a href="#top">在线试玩</a></li><li><a href="#cats">动作展厅</a></li><li><a href="#features">功能</a></li></ul></div>
+        <div class="span-2 footer__col"><h3>下载</h3><ul><li><a href="#download">多端下载</a></li><li><a href="#install">安装指南</a></li></ul></div>
+        <div class="span-2 footer__col"><h3>开源</h3><ul><li><a href="https://github.com/wobuhuiEnglish/gugu-tuantuan-pets">GitHub 仓库</a></li><li><a href="https://github.com/wobuhuiEnglish/gugu-tuantuan-pets/issues">反馈问题</a></li></ul></div>
+      </div>
+      <div class="footer__legal">
+        <span>&copy; 2026 赛博儿的 · 谷谷和团团</span>
+        <span class="t-small">Apple、macOS、Android、小米为各自所有者的商标</span>
+      </div>
+    </div>
+  </div>
+</footer>
+
+<script src="download-config.js"></script>
+<script src="assets/cats/frames.js"></script>
+<script type="module" src="assets/system.js"></script>
+<script type="module" src="assets/motion/motion.js"></script>
+<script type="module" src="assets/layout/layout.js"></script>
+<script type="module" src="assets/site.js"></script>
+</body>
+</html>
