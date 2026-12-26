@@ -14,8 +14,8 @@ window.SBD_DOWNLOAD = {
       version: '0.1.26',
       note: 'Apple Silicon 与 Intel 通用，macOS 13 及以上',
       files: [
-        { label: 'GitHub · 安装包 .pkg', asset: 'GuguTuantuan-Installer.pkg', url: '' },
-        { label: 'GitHub · 免安装版 .zip', asset: 'GuguTuantuan-Pets.zip', url: '' }
+        { label: 'GitHub · 安装包 .pkg', asset: 'GuguTuantuan-Installer.pkg', url: 'https://github.com/wobuhuiEnglish/gugu-tuantuan-pets/releases/download/v0.1.26/GuguTuantuan-Installer.pkg' },
+        { label: 'GitHub · 免安装版 .zip', asset: 'GuguTuantuan-Pets.zip', url: 'https://github.com/wobuhuiEnglish/gugu-tuantuan-pets/releases/download/v0.1.26/GuguTuantuan-Pets.zip' }
       ],
       legacy: {
         label: 'GitHub · 旧版 v0.1.10 .pkg',
@@ -27,7 +27,7 @@ window.SBD_DOWNLOAD = {
       edition: 'V1',
       note: 'Android 8.0 及以上，优先适配小米 HyperOS / MIUI',
       files: [
-        { label: 'GitHub · 安装包 .apk', asset: '赛博儿的-Android-v0.1.0.apk', url: '' }
+        { label: 'GitHub · 安装包 .apk', asset: 'GuguTuantuan-Android-v0.1.0.apk', url: 'https://github.com/wobuhuiEnglish/gugu-tuantuan-pets/releases/download/v0.1.26/GuguTuantuan-Android-v0.1.0.apk' }
       ]
     }
   },
