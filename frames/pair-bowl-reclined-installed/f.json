@@ -1,0 +1,29 @@
+[
+  {
+    "file": "f-0.png",
+    "width": 632,
+    "height": 497,
+    "footX": 316.0,
+    "cellX": 0,
+    "cellY": 0,
+    "bottom": 496
+  },
+  {
+    "file": "f-1.png",
+    "width": 632,
+    "height": 497,
+    "footX": 316.0,
+    "cellX": 0,
+    "cellY": 0,
+    "bottom": 496
+  },
+  {
+    "file": "f-2.png",
+    "width": 632,
+    "height": 497,
+    "footX": 316.0,
+    "cellX": 0,
+    "cellY": 0,
+    "bottom": 496
+  }
+]

@@ -5,6 +5,20 @@ APP_DIR="$(cd "$(dirname "$0")" && pwd)"
 PETS="$(cd "$APP_DIR/.." && pwd)"
 APP="$APP_DIR/赛博儿的.app"
 BUILD="$APP_DIR/.build"
+RELEASE_DIR="${1:-}"
+if [[ "$#" -gt 1 ]]; then
+  echo "usage: bash app/build.sh [release-output-directory]" >&2
+  exit 2
+fi
+SIGN_IDENTITY="${CATPETS_SIGN_IDENTITY:-}"
+if [[ -z "$SIGN_IDENTITY" ]]; then
+  SIGN_IDENTITY="$(security find-identity -v -p codesigning | awk '/"CatPets Local Signing"/ && !found { print $2; found=1 }')"
+fi
+if [[ -n "$RELEASE_DIR" && ( -z "$SIGN_IDENTITY" || "$SIGN_IDENTITY" == - ) ]]; then
+  echo "A stable CatPets signing identity is required to create update assets." >&2
+  exit 1
+fi
+SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/cats" "$BUILD"
 SDK="$(xcrun --sdk macosx --show-sdk-path)"
@@ -36,15 +50,26 @@ lipo -create "$BUILD/CatPets-arm64" "$BUILD/CatPets-x86_64" -output "$APP/Conten
 # Copy each action folder named in the manifest: "<cat>/<action>" <- frames/<source>.
 RES="$APP/Contents/Resources/cats"
 cp "$APP_DIR/manifest.json" "$RES/"
-while read -r dest src; do
+while read -r dest src mode; do
   [ -z "$dest" ] && continue
   mkdir -p "$RES/$dest"
   cp "$PETS/frames/$src"/f.json "$RES/$dest/"
   for f in "$PETS/frames/$src"/f-*.png; do
     # Keep the bundle light: frames are drawn at most ~2x of 150pt.
-    sips -Z 420 "$f" --out "$RES/$dest/$(basename "$f")" >/dev/null
+    if [[ "$mode" == copy ]]; then
+      cp "$f" "$RES/$dest/"
+    else
+      sips -Z 420 "$f" --out "$RES/$dest/$(basename "$f")" >/dev/null
+    fi
   done
 done < "$APP_DIR/frames.txt"
+
+cp "$APP_DIR/Resources/apply-update.sh" "$APP/Contents/Resources/"
+mkdir -p "$APP/Contents/Resources/keyboard-mirror"
+cp "$APP_DIR/keyboard-mirror/"{pink-keyboard,gugu-body,tuantuan-body,typing-paw}.png "$APP/Contents/Resources/keyboard-mirror/"
+
+mkdir -p "$APP/Contents/Resources/typing-desk"
+cp "$APP_DIR"/typing-desk/*.png "$APP/Contents/Resources/typing-desk/"
 
 # App icon: every size macOS wants, made from the one 1024px drawing.
 ICONSET="$BUILD/AppIcon.iconset"; rm -rf "$ICONSET"; mkdir -p "$ICONSET"
@@ -64,12 +89,28 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <key>CFBundleExecutable</key><string>CatPets</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.1</string>
-<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>0.1.26</string>
+<key>CFBundleVersion</key><string>27</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST
-codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
+codesign --force --deep --timestamp=none --sign "$SIGN_IDENTITY" "$APP"
+codesign --verify --deep --strict --all-architectures "$APP"
 echo "built: $APP"
+
+if [[ -n "$RELEASE_DIR" ]]; then
+  mkdir -p "$RELEASE_DIR"
+  RELEASE_DIR="$(cd "$RELEASE_DIR" && pwd)"
+  RELEASE_WORK="$(mktemp -d "$RELEASE_DIR/.build-release.XXXXXX")"
+  trap 'rm -rf "$RELEASE_WORK"' EXIT
+  ditto -c -k --keepParent "$APP" "$RELEASE_WORK/GuguTuantuan-Pets.zip"
+  bash "$APP_DIR/package.sh" "$RELEASE_WORK/GuguTuantuan-Installer.pkg"
+  (
+    cd "$RELEASE_WORK"
+    shasum -a 256 GuguTuantuan-Pets.zip GuguTuantuan-Installer.pkg > SHA256SUMS.txt
+  )
+  mv -f "$RELEASE_WORK/"{GuguTuantuan-Installer.pkg,GuguTuantuan-Pets.zip,SHA256SUMS.txt} "$RELEASE_DIR/"
+  echo "release assets: $RELEASE_DIR"
+fi

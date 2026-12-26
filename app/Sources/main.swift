@@ -38,6 +38,25 @@ struct PairSpec: Decodable {
 
 struct Manifest: Decodable { let cats: [CatSpec]; let pairs: [PairSpec]? }
 
+/// Plays every eligible choice once per round before shuffling again.
+struct ActionRotation {
+    private var pending: [String] = []
+    private var last: String?
+
+    mutating func next(_ choices: [String], preferring preferred: Set<String> = []) -> String? {
+        let eligible = Set(choices)
+        pending.removeAll { !eligible.contains($0) }
+        if pending.isEmpty { pending = eligible.shuffled() }
+        guard !pending.isEmpty else { return nil }
+        let index = pending.firstIndex { preferred.contains($0) && $0 != last }
+            ?? pending.firstIndex { $0 != last }
+            ?? pending.startIndex
+        let pick = pending.remove(at: index)
+        last = pick
+        return pick
+    }
+}
+
 struct Sprite {
     let image: CGImage
     let footX: Double            // 0...1 of the image width
@@ -121,7 +140,7 @@ final class CatView: NSView {
         if dragged { cat?.endDrag() } else { cat?.clicked() }
     }
     override func rightMouseDown(with event: NSEvent) {
-        guard let menu = cat?.owner?.makeMenu() else { return }
+        guard let cat, let menu = cat.owner?.makeMenu(scope: cat.spec.id == "gugu" ? .gugu : .tuantuan) else { return }
         NSMenu.popUpContextMenu(menu, with: event, for: self)
     }
 }
@@ -142,6 +161,13 @@ final class Cat {
 
     private(set) var action = "idle"
     private var actionStart = 0.0
+    private var actionLimit: Double?
+    private var clickRotation = ActionRotation()
+    var routineActions: [String] {
+        (spec.order + spec.click).filter {
+            actions[$0] != nil && !["idle", "sleep", "walk", "held", "jump", "land", "typing"].contains($0)
+        }
+    }
     private var hopStart = -10.0
     private var shakeStart = -10.0
     private var dragging = false
@@ -177,7 +203,6 @@ final class Cat {
         panel.isReleasedWhenClosed = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         panel.contentView = view
-        view.toolTip = "\(spec.name) · 单击互动 · 拖动搬家 · 右键菜单"
         view.setAccessibilityElement(true)
         view.setAccessibilityLabel("\(spec.name)，桌面宠物")
         actionStart = now
@@ -247,11 +272,15 @@ final class Cat {
 
     private var now: Double { owner?.now ?? ProcessInfo.processInfo.systemUptime }
 
-    func play(_ key: String) {
+    func play(_ key: String, limit: Double? = nil) {
         guard actions[key] != nil else { return }
         lastActive = now
         action = key
         actionStart = now
+        actionLimit = limit
+    }
+    func playRoutine(_ key: String) {
+        play(key, limit: actions[key]?.duration)
     }
     func hop() { lastActive = now; hopStart = now }
 
@@ -266,7 +295,22 @@ final class Cat {
         walkEnd = .infinity
     }
     var isBusy: Bool { dragging || falling || walkTarget != nil }
-    var isIdle: Bool { !dragging && walkTarget == nil && (action == "idle" || action == "sleep") }
+    var canWalkToKeyboard: Bool { panel.isVisible && !dragging && !falling }
+    private var keyboardWalking = false
+
+    func beginKeyboardWalk(to origin: CGPoint) {
+        cancelWalk()
+        keyboardWalking = true
+        facingLeft = origin.x < panel.frame.origin.x
+        if actions["walk"] != nil { play("walk") }
+    }
+
+    func endKeyboardWalk() {
+        guard keyboardWalking else { return }
+        keyboardWalking = false
+        play("idle")
+        savePosition()
+    }
     func cancelWalk() { walkTarget = nil; if action == "walk" { play("idle") } }
 
     /// Walk a few steps, heading toward whichever side of the screen has more room.
@@ -292,12 +336,12 @@ final class Cat {
         if owner?.isQuiet == true { return }
         if action == "sleep" { wake(); return }
         guard action == "idle" else { return }
-        let choices = spec.click.filter { actions[$0] != nil }
-        if let pick = choices.randomElement() { play(pick) }
+        if let pick = clickRotation.next(routineActions) { playRoutine(pick) }
     }
     func beginDrag() {
         if owner?.isQuiet == true { return }
         dragging = true
+        actionLimit = nil
         falling = false
         lastActive = now
         dragVX = 0; dragVY = 0
@@ -341,12 +385,13 @@ final class Cat {
         // Clicks on the transparent margin fall through to whatever is underneath,
         // and hover is detected here rather than with a tracking area for the same reason.
         let mouse = panel.convertPoint(fromScreen: NSEvent.mouseLocation)
-        let inside = contains(view.convert(mouse, from: nil))
+        let inside = owner?.keyboardMirrorHides(self) != true && contains(view.convert(mouse, from: nil))
         if !dragging { panel.ignoresMouseEvents = !inside }
         if inside && !pointerInside { hovered() }
         pointerInside = inside
-        if let a = actions[action], a.spec.loop != true, now - actionStart >= a.duration {
-            action = "idle"; actionStart = now
+        if let a = actions[action], let duration = actionLimit ?? (a.spec.loop == true ? nil : a.duration),
+           now - actionStart >= duration {
+            action = "idle"; actionStart = now; actionLimit = nil
         }
         // While carried: moving sideways walks that way; lifting or holding still dangles.
         if dragging {
@@ -389,7 +434,7 @@ final class Cat {
                 o.x += step
                 panel.setFrameOrigin(o)
             }
-        } else if action == "walk" && !dragging {
+        } else if action == "walk" && !dragging && !keyboardWalking {
             let vis = (panel.screen ?? NSScreen.main)?.visibleFrame ?? .zero
             var o = panel.frame.origin
             o.x += walkDir * 34 * size * dt
@@ -397,10 +442,11 @@ final class Cat {
             if now > walkEnd || blocked { play("idle"); savePosition(); nextStroll = now + Double.random(in: 150...360) }
             else { panel.setFrameOrigin(o) }
         }
-        if action == "idle", owner?.strolls == true, actions["walk"] != nil, now > nextStroll, now - lastActive > 20 { stroll() }
-        // Fall asleep after a quiet spell (only once sleep frames exist).
-        if action == "idle", actions["sleep"] != nil, now - lastActive > 90 {
-            if owner?.wantsCuddle(from: self) != true { play("sleep") }
+        if action == "idle", !isBusy, let owner, owner.strolls, !owner.keyboardMirrorOccupies(self),
+           owner.allowsAutomatic("\(spec.id)/walk"),
+           actions["walk"] != nil, now > nextStroll, now - lastActive > 20 {
+            stroll()
+            if action == "walk" { owner.recordAutomatic("\(spec.id)/walk") }
         }
         view.needsDisplay = true
     }
@@ -410,6 +456,10 @@ final class Cat {
     func contains(_ p: NSPoint) -> Bool { drawnRect.insetBy(dx: drawnRect.width * 0.08, dy: 0).contains(p) }
 
     func draw(in ctx: CGContext, bounds: NSRect) {
+        if owner?.keyboardMirrorHides(self) == true {
+            drawnRect = .zero
+            return
+        }
         let t = now
         guard let a = actions[action] ?? actions["idle"] else { return }
         let sprite = a.sprites[a.frame(at: t - actionStart)]
@@ -436,6 +486,7 @@ final class Cat {
         let left = facingLeft ? footX - (w - sprite.footX * w) : footX - sprite.footX * w
         drawnRect = NSRect(x: left, y: bounds.minY, width: w, height: h + lift)
     }
+
 }
 
 // MARK: - Both cats together (one panel showing a two-cat animation)
@@ -465,7 +516,7 @@ final class PairView: NSView {
     }
     override func mouseUp(with event: NSEvent) { if !dragged { owner?.endPair() } }
     override func rightMouseDown(with event: NSEvent) {
-        guard let menu = owner?.makeMenu() else { return }
+        guard let menu = owner?.makeMenu(scope: .together) else { return }
         NSMenu.popUpContextMenu(menu, with: event, for: self)
     }
 }
@@ -933,14 +984,34 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var arrivedCats = Set<String>()
     private var activePair: Pair?
     private var pairStart = 0.0
+    private var nextSolo = Double.infinity
     private var nextTogether = Double.infinity
+    private var nextNap = Double.infinity
+    private var nextAutomaticCheck = 0.0
+    private var soloRotations: [String: ActionRotation] = [:]
+    private var lastSoloCat: String?
+    private var pairRotation = ActionRotation()
+    private var napRotation = ActionRotation()
+    private var playedAutomatically: Set<String> = []
+    private var automaticPairLimit: Double?
+    private var automaticMeeting = false
+    private var disabledAutomatic: Set<String> = []
+    private var automaticHistory: [String: Double] = [:]
+    private var existingPanel: MainPanelWindow?
+    private var mainPanel: MainPanelWindow {
+        if let existingPanel { return existingPanel }
+        let panel = MainPanelWindow(owner: self)
+        existingPanel = panel
+        return panel
+    }
+    let updater: AutoUpdater
     private var status: NSStatusItem!
     private var timer: Timer?
     private let settings = UserDefaults.standard
     private var paused = false, pauseAt = 0.0, pausedTotal = 0.0
     private var menuOpen = false
     var now: Double { (paused ? pauseAt : ProcessInfo.processInfo.systemUptime) - pausedTotal }
-    var strolls: Bool { settings.bool(forKey: "strolls") && !isQuiet }
+    var strolls: Bool { settings.bool(forKey: "autoActivity") && settings.bool(forKey: "strolls") && !isQuiet }
     private(set) var isQuiet = false
     private var autoQuiet: Bool { settings.bool(forKey: "autoQuiet") }
     /// "top" = always in front, "behind" = sits on the desktop under windows, "corner" = naps in a hideout.
@@ -951,15 +1022,39 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var lastQuietCheck = 0.0, lastSlowTick = 0.0
     /// While the user types, one cat taps on its laptop; they take turns.
     private var typeAlong: Bool { settings.bool(forKey: "typeAlong") }
-    private var typist: Cat?, typistSince = 0.0, lastTypeCheck = 0.0
-    private var typedFor: [String: Double] = [:]   // seconds each cat has typed, so turns stay fair
+    private var typist: Cat?, lastTypistID: String?, lastTypeCheck = 0.0
+    private lazy var keyboardMirror = KeyboardMirror()
+    private var keyboardDesk: CatPanel?
+    private var deskView: KeyboardDeskView? { keyboardDesk?.contentView as? KeyboardDeskView }
+    private var keyboardSeated: KeyboardMirror.Typist?
+    private struct DeskMovement {
+        let cat: Cat
+        let arriving: KeyboardMirror.Typist?
+        let route: KeyboardWalkRoute
+    }
+    private var keyboardMovement: DeskMovement?
     private let launchedAt = ProcessInfo.processInfo.systemUptime
     private let bubble = Bubble()
     let todos = TodoStore()
     private lazy var todoWindow = TodoWindow(store: todos)
     private let quickNote = QuickNote()
     private let clipboard = ClipboardHistory()
-    private let input = InputTweaks()
+    let input = InputTweaks()
+
+    init(updater: AutoUpdater = AutoUpdater()) {
+        self.updater = updater
+        super.init()
+    }
+
+    func loadPets() throws {
+        guard let root = Bundle.main.url(forResource: "cats", withExtension: nil) else {
+            throw NSError(domain: "CatPets", code: 3, userInfo: [NSLocalizedDescriptionKey: "未找到应用内的猫咪图片。请保留完整的应用包。"])
+        }
+        let manifest = try JSONDecoder().decode(Manifest.self, from: Data(contentsOf: root.appendingPathComponent("manifest.json")))
+        cats = try manifest.cats.map { try Cat(spec: $0, root: root, now: now) }
+        for cat in cats { cat.owner = self }
+        pairs = try (manifest.pairs ?? []).map { try Pair(spec: $0, root: root) }
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let me = ProcessInfo.processInfo.processIdentifier
@@ -967,24 +1062,33 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             .first(where: { $0.processIdentifier != me }) {
             other.activate(options: []); NSApp.terminate(nil); return
         }
-        settings.register(defaults: ["scale": 1.0, "strolls": true, "autoQuiet": true, "typeAlong": true, "gravity": true])
+        // Older versions used one switch for walking and automatically meeting.
+        let previousTogether = settings.object(forKey: "strolls") as? Bool ?? true
+        if settings.object(forKey: "autoTogether") == nil {
+            settings.set(previousTogether, forKey: "autoTogether")
+        }
+        settings.register(defaults: ["scale": 1.0, "strolls": true, "autoQuiet": true, "typeAlong": true, "gravity": true,
+                                     "autoSolo": true, "autoActivity": true])
+        playedAutomatically = Set(settings.stringArray(forKey: "playedAutomatically") ?? [])
+        disabledAutomatic = Set(settings.stringArray(forKey: "disabledAutomatic") ?? [])
+        automaticHistory = settings.dictionary(forKey: "automaticHistory")?.compactMapValues { ($0 as? NSNumber)?.doubleValue } ?? [:]
         input.start()
         do {
-            guard let root = Bundle.main.url(forResource: "cats", withExtension: nil) else {
-                throw NSError(domain: "CatPets", code: 3, userInfo: [NSLocalizedDescriptionKey: "未找到应用内的猫咪图片。请保留完整的应用包。"])
-            }
-            let manifest = try JSONDecoder().decode(Manifest.self, from: Data(contentsOf: root.appendingPathComponent("manifest.json")))
-            for spec in manifest.cats {
-                let cat = try Cat(spec: spec, root: root, now: now)
-                cat.owner = self
-                cats.append(cat)
-            }
-            pairs = try (manifest.pairs ?? []).map { try Pair(spec: $0, root: root) }
+            try loadPets()
         } catch {
             NSAlert(error: error).runModal()
             NSApp.terminate(nil); return
         }
         for cat in cats where !settings.bool(forKey: "hidden-\(cat.spec.id)") { cat.panel.orderFrontRegardless() }
+        keyboardMirror.canDisplay = { [weak self] in self?.keyboardDeskAllowed == true }
+        keyboardMirror.didChange = { [weak self] in
+            self?.refreshDesk(at: ProcessInfo.processInfo.systemUptime)
+        }
+        keyboardMirror.pointerMoved = { [weak self] point in
+            guard let self, self.keyboardDesk?.isVisible == true, !self.menuOpen else { return }
+            self.deskView?.updatePointer(point)
+        }
+        if keyboardMirrorEnabled { keyboardMirror.start() }
         pairPanel = CatPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         pairPanel.isOpaque = false
         pairPanel.backgroundColor = .clear
@@ -995,14 +1099,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         pairPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         pairView = PairView(frame: .zero)
         pairView.owner = self
-        pairView.toolTip = "单击让它们分开"
         pairPanel.contentView = pairView
 
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         status.button?.image = NSImage(systemSymbolName: "pawprint.fill", accessibilityDescription: "赛博儿的")
-        status.button?.toolTip = "赛博儿的"
         status.button?.target = self
         status.button?.action = #selector(openStatusMenu)
+        updater.start()
         NotificationCenter.default.addObserver(self, selector: #selector(screensChanged),
                                                name: NSApplication.didChangeScreenParametersNotification, object: nil)
         for c in cats { c.panel.level = normalLevel }
@@ -1097,6 +1200,17 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         if ProcessInfo.processInfo.environment["CATPETS_OPEN"] == "note" { DispatchQueue.main.async { self.openQuickNote() } }
+        let debug = ProcessInfo.processInfo.environment
+        if let name = debug["CATPETS_MAIN_PANEL"], let page = PanelPage.allCases.first(where: {
+            $0.rawValue == name
+        }) {
+            DispatchQueue.main.async { self.mainPanel.show(page) }
+            if let path = debug["CATPETS_MAIN_PANEL_CAPTURE"] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                    self.mainPanel.capture(to: URL(fileURLWithPath: path))
+                }
+            }
+        }
         let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in self?.tick() }
         timer.tolerance = 0.006
         RunLoop.main.add(timer, forMode: .common)
@@ -1106,21 +1220,91 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func tick() {
         slowTick()
         let real = ProcessInfo.processInfo.systemUptime
-        if real - lastTypeCheck >= 0.1 { typeAlongTick(dt: real - lastTypeCheck); lastTypeCheck = real }
+        updateKeyboardDesk(at: real)
+        if real - lastTypeCheck >= 0.1 { typeAlongTick(); lastTypeCheck = real }
         guard !paused, !menuOpen else { return }
         let t = now
         for cat in cats where cat.panel.isVisible { cat.tick(t) }
-        if nextTogether == .infinity { nextTogether = t + Double.random(in: 480...900) }
-        if activePair == nil, meeting == nil, t > nextTogether, strolls,
-           cats.allSatisfy({ $0.panel.isVisible && $0.isIdle && $0.action == "idle" }),
-           let group = pairGroups.filter({ $0.key != "sleep" }).randomElement(), let pick = randomVariant(group.key) {
-            nextTogether = t + Double.random(in: 480...900)
-            startPair(pick)
+        if t >= nextAutomaticCheck {
+            nextAutomaticCheck = t + 0.25
+            playAutomaticActions(at: t)
         }
         if let p = activePair {
             pairView.needsDisplay = true
-            if let secs = p.spec.seconds, t - pairStart > secs { endPair() }
+            if let secs = automaticPairLimit ?? p.spec.seconds, t - pairStart >= secs { endPair() }
         }
+    }
+
+    private func playAutomaticActions(at t: Double) {
+        if nextSolo == .infinity { nextSolo = t + Double.random(in: 60...120) }
+        if nextTogether == .infinity { nextTogether = t + Double.random(in: 180...300) }
+        if nextNap == .infinity { nextNap = t + 300 }
+        guard settings.bool(forKey: "autoActivity"), !isQuiet, activePair == nil, meeting == nil else { return }
+
+        let ready = cats.filter {
+            $0.panel.isVisible && !$0.isBusy && $0.action == "idle" && !keyboardMirrorOccupies($0)
+        }
+        let bothReady = cats.count == 2 && ready.count == 2
+        let autoTogether = settings.bool(forKey: "autoTogether")
+        let autoSolo = settings.bool(forKey: "autoSolo")
+
+        if t >= nextTogether, autoTogether, bothReady {
+            let ids = pairs.filter {
+                ($0.spec.group ?? $0.spec.id) != "sleep" && allowsAutomatic("pair/\($0.spec.id)")
+            }.map { $0.spec.id }
+            let unseen = Set(ids.filter { !playedAutomatically.contains("pair/\($0)") })
+            if let id = pairRotation.next(ids, preferring: unseen),
+               let pair = pairs.first(where: { $0.spec.id == id }), startPair(pair, automatic: true) {
+                nextTogether = t + Double.random(in: 180...300)
+                return
+            }
+        }
+
+        if t >= nextNap, !ready.isEmpty, autoSolo || (autoTogether && bothReady),
+           [.keyDown, .mouseMoved, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel]
+            .allSatisfy({ CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) >= 300 }) {
+            let sleep = pairs.filter {
+                ($0.spec.group ?? $0.spec.id) == "sleep" && allowsAutomatic("pair/\($0.spec.id)")
+            }
+            if autoTogether, bothReady, abs(ready[0].panel.frame.midX - ready[1].panel.frame.midX) < 600,
+               let id = napRotation.next(sleep.map { $0.spec.id }),
+               let pair = sleep.first(where: { $0.spec.id == id }), startPair(pair, durationLimit: 30, automatic: true) {
+                nextNap = t + Double.random(in: 600...900)
+                return
+            }
+            if autoSolo, let cat = ready.first(where: { $0.actions["sleep"] != nil && allowsAutomatic("\($0.spec.id)/sleep") }) {
+                cat.play("sleep", limit: 30)
+                recordAutomatic("\(cat.spec.id)/sleep")
+                nextNap = t + Double.random(in: 600...900)
+                return
+            }
+        }
+
+        if t >= nextSolo, autoSolo {
+            let choices = ready.compactMap { cat -> (cat: Cat, keys: [String])? in
+                let keys = cat.routineActions.filter { allowsAutomatic("\(cat.spec.id)/\($0)") }
+                return keys.isEmpty ? nil : (cat, keys)
+            }
+            guard let choice = choices.first(where: { $0.cat.spec.id != lastSoloCat }) ?? choices.first else { return }
+            let (cat, keys) = choice
+            let unseen = Set(keys.filter { !playedAutomatically.contains("\(cat.spec.id)/\($0)") })
+            if let key = soloRotations[cat.spec.id, default: ActionRotation()].next(keys, preferring: unseen) {
+                cat.playRoutine(key)
+                lastSoloCat = cat.spec.id
+                nextSolo = t + Double.random(in: 60...120)
+                recordAutomatic("\(cat.spec.id)/\(key)")
+            }
+        }
+    }
+
+    fileprivate func allowsAutomatic(_ key: String) -> Bool { !disabledAutomatic.contains(key) }
+
+    fileprivate func recordAutomatic(_ key: String) {
+        if playedAutomatically.insert(key).inserted {
+            settings.set(playedAutomatically.sorted(), forKey: "playedAutomatically")
+        }
+        automaticHistory[key] = Date().timeIntervalSince1970
+        settings.set(automaticHistory, forKey: "automaticHistory")
     }
 
     // MARK: Tools
@@ -1131,6 +1315,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         bubble.tick()
         guard real - lastSlowTick > 0.5 else { return }
         lastSlowTick = real
+        if keyboardMirrorEnabled && !keyboardMirror.isListening { keyboardMirror.start() }
         clipboard.poll()
         for t in todos.takeDue() { remind(t) }
         if real - lastQuietCheck > 2 {
@@ -1159,8 +1344,212 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func openTodos() { todoWindow.show(near: speakFrame) }
     @objc private func copyClip(_ s: NSMenuItem) { clipboard.copyBack(s.tag); say("已复制，可以粘贴啦", seconds: 2) }
     @objc private func clearClips() { clipboard.clear() }
+
+    var keyboardMirrorEnabled: Bool { settings.bool(forKey: KeyboardMirror.setting) }
+    var keyboardMirrorNeedsPermission: Bool { keyboardMirrorEnabled && !CGPreflightListenEventAccess() }
+
+    func setKeyboardMirrorEnabled(_ enabled: Bool) {
+        settings.set(enabled, forKey: KeyboardMirror.setting)
+        if enabled {
+            keyboardMirror.start()
+            if keyboardMirrorNeedsPermission { input.openInputMonitoring() }
+        } else {
+            keyboardMirror.stop()
+            suspendKeyboardDesk()
+        }
+    }
+
+    var keyboardTheme: KeyboardMirror.Theme {
+        get { keyboardMirror.theme }
+        set {
+            keyboardMirror.theme = newValue
+            existingPanel?.refresh()
+        }
+    }
+
+    @objc private func chooseKeyboardTheme(_ item: NSMenuItem) {
+        if let theme = item.representedObject as? KeyboardMirror.Theme { keyboardTheme = theme }
+    }
+
+    @objc private func closeKeyboardDesk() {
+        setKeyboardMirrorEnabled(false)
+        existingPanel?.refresh()
+    }
+
+    var keyboardRequestedCat: KeyboardMirror.Typist {
+        KeyboardMirror.Typist(rawValue: settings.string(forKey: KeyboardMirror.actorSetting) ?? "") ?? .gugu
+    }
+
+    private var keyboardDeskAllowed: Bool {
+        keyboardMirrorEnabled && !paused && !isQuiet && activePair == nil && meeting == nil
+            && cats.contains { $0.panel.isVisible }
+    }
+
+    @objc private func selectKeyboardActor(_ item: NSMenuItem) {
+        if let raw = item.representedObject as? String, let actor = KeyboardMirror.Typist(rawValue: raw) {
+            selectKeyboardTypist(actor)
+        }
+    }
+
+    func selectKeyboardTypist(_ actor: KeyboardMirror.Typist) {
+        guard let cat = cats.first(where: { $0.spec.id == actor.rawValue }), cat.panel.isVisible else { return }
+        settings.set(actor.rawValue, forKey: KeyboardMirror.actorSetting)
+        existingPanel?.refresh()
+    }
+
+    func keyboardMirrorHides(_ cat: Cat) -> Bool {
+        keyboardDesk?.isVisible == true && cat.spec.id == keyboardSeated?.rawValue
+    }
+
+    func keyboardMirrorOccupies(_ cat: Cat) -> Bool {
+        keyboardMirrorHides(cat) || keyboardMovement?.cat === cat
+    }
+
+    private func suspendKeyboardDesk() {
+        guard keyboardDesk?.isVisible == true || keyboardMovement != nil else { return }
+        deskView?.cancelDrag()
+        keyboardDesk?.orderOut(nil)
+        deskView?.scene = nil
+        keyboardMovement?.cat.endKeyboardWalk()
+        keyboardMovement = nil
+        let wasSeated = keyboardSeated
+        keyboardSeated = nil
+        keyboardMirror.clear()
+        for cat in cats where cat.spec.id == wasSeated?.rawValue {
+            if !isQuiet { cat.keepOnScreen() }
+            cat.view.needsDisplay = true
+        }
+    }
+
+    private func deskFrame(near cat: Cat) -> CGRect {
+        DeskPlacement.frame(near: cat.panel.frame, scale: settings.double(forKey: "scale"),
+                            screens: NSScreen.screens.map(\.visibleFrame))
+    }
+
+    private func openKeyboardDesk(near cat: Cat) -> CatPanel {
+        if let keyboardDesk { return keyboardDesk }
+        let frame = deskFrame(near: cat)
+        let desk = CatPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
+                            backing: .buffered, defer: false)
+        desk.isOpaque = false
+        desk.backgroundColor = .clear
+        desk.isReleasedWhenClosed = false
+        desk.hasShadow = false
+        desk.hidesOnDeactivate = false
+        desk.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        let view = KeyboardDeskView(frame: CGRect(origin: .zero, size: frame.size))
+        view.makeMenu = { [weak self] in
+            guard let self else { return nil }
+            let actor = self.keyboardSeated ?? self.keyboardRequestedCat
+            return self.makeMenu(scope: actor == .gugu ? .gugu : .tuantuan)
+        }
+        view.didMoveDesk = { [weak self] frame, finished in
+            guard let self else { return }
+            self.alignSeatedCat(frame)
+            if finished { DeskPlacement.save(frame) }
+        }
+        desk.contentView = view
+        keyboardDesk = desk
+        return desk
+    }
+
+    private func seatOrigin(_ cat: Cat, in frame: CGRect) -> CGPoint {
+        CGPoint(x: frame.minX + frame.width * DeskPlacement.seat - cat.panel.frame.width / 2,
+                y: frame.minY + frame.height * DeskPlacement.base)
+    }
+
+    private func alignSeatedCat(_ frame: CGRect) {
+        guard let cat = cats.first(where: { $0.spec.id == keyboardSeated?.rawValue }) else { return }
+        cat.panel.setFrameOrigin(seatOrigin(cat, in: frame))
+        cat.panel.ignoresMouseEvents = true
+    }
+
+    private func refreshDesk(at time: Double) {
+        guard let desk = keyboardDesk, desk.isVisible, let view = deskView else { return }
+        view.scene = keyboardMirror.scene(actor: keyboardSeated, screen: desk.screen?.frame ?? desk.frame, time: time)
+        if !menuOpen { view.updatePointer(NSEvent.mouseLocation) }
+    }
+
+    private func updateKeyboardDesk(at time: Double) {
+        guard keyboardDeskAllowed, keyboardMirror.isListening else { suspendKeyboardDesk(); return }
+        advanceKeyboardDesk(at: time)
+    }
+
+    private func advanceKeyboardDesk(at time: Double) {
+        let actor = keyboardRequestedCat
+        guard let incoming = cats.first(where: { $0.spec.id == actor.rawValue && $0.panel.isVisible }) else {
+            suspendKeyboardDesk()
+            return
+        }
+        let desk = openKeyboardDesk(near: incoming)
+        if desk.level != normalLevel { desk.level = normalLevel }
+        if !desk.isVisible {
+            desk.setFrame(deskFrame(near: incoming), display: false)
+            DeskPlacement.save(desk.frame)
+            desk.orderFrontRegardless()
+        }
+        if IsSecureEventInputEnabled() { keyboardMirror.clear() }
+        defer { refreshDesk(at: time) }
+        guard !menuOpen, deskView?.trackingDrag != true else { return }
+        keyboardMirror.followMouse(NSEvent.mouseLocation, at: time)
+
+        if let moving = keyboardMovement {
+            guard moving.cat.canWalkToKeyboard else {
+                moving.cat.endKeyboardWalk()
+                keyboardMovement = nil
+                return
+            }
+            // Re-target if the keyboard was dragged while the next cat was walking in.
+            if let arrival = moving.arriving {
+                let seat = seatOrigin(moving.cat, in: desk.frame)
+                if moving.route.to != seat {
+                    startKeyboardWalk(moving.cat, to: seat, arriving: arrival, at: time)
+                    return
+                }
+            }
+            moving.cat.panel.setFrameOrigin(moving.route.position(at: time))
+            if moving.route.isFinished(at: time) {
+                moving.cat.endKeyboardWalk()
+                keyboardSeated = moving.arriving
+                alignSeatedCat(desk.frame)
+                moving.cat.view.needsDisplay = true
+                keyboardMovement = nil
+                keyboardMirror.clearMotion()
+            }
+            return
+        }
+        guard actor != keyboardSeated, incoming.canWalkToKeyboard else { return }
+        if keyboardSeated != nil && keyboardMirror.hasHeldKeys { return }
+        if let sitting = keyboardSeated, let outgoing = cats.first(where: { $0.spec.id == sitting.rawValue }),
+           outgoing.canWalkToKeyboard {
+            let from = outgoing.panel.frame
+            let distance = desk.frame.width * 0.93
+            let center = KeyboardWalkRoute.departureX(outgoing: from.midX, incoming: incoming.panel.frame.midX,
+                                                       distance: distance)
+            let screen = (desk.screen ?? outgoing.panel.screen)?.visibleFrame ?? desk.frame
+            let left = screen.minX, right = max(left, screen.maxX - from.width)
+            var x = clamp(center - from.width / 2, left, right)
+            if abs(x - from.minX) < distance * 0.72 {
+                x = clamp(from.minX + (center < from.midX ? distance : -distance), left, right)
+            }
+            let y = clamp(desk.frame.minY, screen.minY, screen.maxY - from.height)
+            keyboardSeated = nil
+            startKeyboardWalk(outgoing, to: CGPoint(x: x, y: y), arriving: nil, at: time)
+        } else {
+            keyboardSeated = nil
+            startKeyboardWalk(incoming, to: seatOrigin(incoming, in: desk.frame), arriving: actor, at: time)
+        }
+    }
+
+    private func startKeyboardWalk(_ cat: Cat, to target: CGPoint, arriving: KeyboardMirror.Typist?, at time: Double) {
+        let route = KeyboardWalkRoute(from: cat.panel.frame.origin, to: target, at: time)
+        cat.beginKeyboardWalk(to: target)
+        cat.view.needsDisplay = true
+        keyboardMovement = DeskMovement(cat: cat, arriving: arriving, route: route)
+    }
+
     /// Reads only how long ago a key was pressed (no key contents, no extra permission).
-    private func typeAlongTick(dt: Double) {
+    private func typeAlongTick() {
         let env = ProcessInfo.processInfo.environment
         var idleFor = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown)
         if let fake = env["CATPETS_FAKETYPING"] {   // debug: "a,b" = type for a seconds, pause, type again until b
@@ -1169,47 +1558,37 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             idleFor = typing ? 0 : 99
         }
         let pose: (Cat) -> String = { $0.actions["typing"] != nil ? "typing" : "laptop" }
-        guard idleFor < 0.6, typeAlong, !paused, !isQuiet, activePair == nil, meeting == nil else {
+        guard idleFor < 1.5, typeAlong, !(keyboardMirrorEnabled && keyboardMirror.isListening),
+              settings.bool(forKey: "autoActivity"), !paused, !isQuiet,
+              activePair == nil, meeting == nil else {
             // In step with the keyboard: when the typing stops, so does the cat.
             if let c = typist, c.action == pose(c) { c.play("idle") }
             if typist != nil, env["CATPETS_DEBUG"] != nil { FileHandle.standardError.write("typist: stop\n".data(using: .utf8)!) }
             typist = nil
             return
         }
-        let ready = cats.filter { $0.panel.isVisible && !$0.isBusy && $0.actions["laptop"] != nil }
-        guard !ready.isEmpty else { typist = nil; return }
-        let t = now
-        if let c = typist, ready.contains(where: { $0 === c }) {
-            typedFor[c.spec.id, default: 0] += min(dt, 0.5)
-            if t - typistSince < 10 || ready.count == 1 {
-                if c.action != pose(c) { c.play(pose(c)) }
-                return
-            }
+        // Keep the same cat for the whole burst, even if another action interrupts it.
+        guard typist == nil else { return }
+        let ready = cats.filter {
+            $0.panel.isVisible && !$0.isBusy && $0.actions[pose($0)] != nil
+                && ($0.action == "idle" || $0.action == "sleep")
         }
-        // A new burst goes to whoever has typed less; mid-burst, swap to the other cat.
-        let prev = typist
-        let next = prev == nil ? ready.min { typedFor[$0.spec.id, default: 0] < typedFor[$1.spec.id, default: 0] }!
-                               : (ready.first { $0 !== prev } ?? ready[0])
-        if let p = prev, p !== next, p.action == pose(p) { p.play("idle") }
+        guard let next = ready.first(where: { $0.spec.id != lastTypistID }) ?? ready.first else { return }
         typist = next
-        typistSince = t
-        if env["CATPETS_DEBUG"] != nil { FileHandle.standardError.write("typist: \(next.spec.id) \(Int(t))\n".data(using: .utf8)!) }
+        lastTypistID = next.spec.id
+        if env["CATPETS_DEBUG"] != nil { FileHandle.standardError.write("typist: \(next.spec.id) \(Int(now))\n".data(using: .utf8)!) }
         next.play(pose(next))
-    }
-    @objc private func toggleTypeAlong() {
-        settings.set(!typeAlong, forKey: "typeAlong")
-        if !typeAlong, let c = typist, c.action == "laptop" || c.action == "typing" { c.play("idle") }
-    }
-    @objc private func toggleAutoQuiet() {
-        settings.set(!autoQuiet, forKey: "autoQuiet")
-        if !autoQuiet && isQuiet { leaveQuiet() }
+        recordAutomatic("\(next.spec.id)/\(pose(next))")
     }
 
     /// Fullscreen video, a call, or the "hide in the corner" setting: both cats curl up asleep out of the way.
     /// If there's free room beside the Dock they shrink into it; otherwise they nap behind the windows.
     private func enterQuiet() {
+        suspendKeyboardDesk()
         isQuiet = true
         meeting = nil
+        automaticMeeting = false
+        automaticPairLimit = nil
         if activePair != nil { endPair() }
         if savedSpots.isEmpty {
             savedSpots = Dictionary(uniqueKeysWithValues: cats.map { ($0.spec.id, $0.panel.frame.origin) })
@@ -1258,8 +1637,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         savedSpots = [:]
     }
-    @objc private func setPlacement(_ s: NSMenuItem) {
-        guard let p = s.representedObject as? String else { return }
+    func panelSetPlacement(_ p: String) {
+        guard ["top", "behind", "corner"].contains(p) else { return }
         settings.set(p, forKey: "placement")
         pairPanel.level = normalLevel
         if p == "corner" {
@@ -1276,10 +1655,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var tuantuan: Cat? { cats.first { $0.spec.id == "tuantuan" } }
 
     /// Both cats walk to the middle point between them, then the two-cat animation takes over.
-    func startPair(_ pair: Pair) {
-        guard activePair == nil, let g = gugu, let w = tuantuan else { return }
+    @discardableResult
+    func startPair(_ pair: Pair, durationLimit: Double? = nil, automatic: Bool = false) -> Bool {
+        guard activePair == nil, let g = gugu, let w = tuantuan else { return false }
         for c in [g, w] where !c.panel.isVisible { show(c) }
-        guard !g.isBusy, !w.isBusy else { return }
+        guard !g.isBusy, !w.isBusy else { return false }
+        automaticPairLimit = durationLimit
+        automaticMeeting = automatic
         let vis = (g.panel.screen ?? NSScreen.main)?.visibleFrame ?? .zero
         let half = pair.size(scale: settings.double(forKey: "scale")).width / 2
         let mid = clamp((g.panel.frame.midX + w.panel.frame.midX) / 2, vis.minX + half, vis.maxX - half)
@@ -1289,6 +1671,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         arrivedCats = []
         g.walk(toX: mid - gap)
         w.walk(toX: mid + gap)
+        return true
     }
     func arrived(_ cat: Cat) {
         guard let pair = meeting else { return }
@@ -1308,137 +1691,190 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for c in cats { c.panel.orderOut(nil) }
         activePair = pair
         pairStart = start
+        if automaticMeeting { recordAutomatic("pair/\(pair.spec.id)") }
+        automaticMeeting = false
         pairPanel.orderFrontRegardless()
     }
     func meetingCancelled() {
         meeting = nil
+        automaticMeeting = false
+        automaticPairLimit = nil
         for c in cats { c.cancelWalk() }
     }
     func endPair() {
         guard activePair != nil else { return }
         activePair = nil
+        automaticPairLimit = nil
         let f = pairPanel.frame
         pairPanel.orderOut(nil)
         if let g = gugu { g.panel.setFrameOrigin(NSPoint(x: f.midX - g.panel.frame.width * 0.95, y: f.minY)) }
         if let w = tuantuan { w.panel.setFrameOrigin(NSPoint(x: f.midX - w.panel.frame.width * 0.05, y: f.minY)) }
         for c in cats { show(c); c.play("idle"); c.savePosition() }
     }
-    /// Called when a cat is about to nap: if the other one is idle nearby, nap together instead.
-    func wantsCuddle(from cat: Cat) -> Bool {
-        guard !isQuiet, activePair == nil, meeting == nil, let pair = randomVariant("sleep"),
-              let other = cats.first(where: { $0 !== cat }), other.panel.isVisible, other.isIdle,
-              abs(other.panel.frame.midX - cat.panel.frame.midX) < 600 else { return false }
-        startPair(pair)
+    func panelActions(for scope: PanelCats) -> [PanelAction] {
+        func row(_ id: String, _ frames: ActionFrames, condition: String? = nil) -> PanelAction {
+            PanelAction(id: id, name: frames.spec.label, automatic: condition == nil ? allowsAutomatic(id) : nil,
+                        condition: condition, lastPlayed: automaticHistory[id].map(Date.init(timeIntervalSince1970:)),
+                        frames: frames)
+        }
+        if scope == .together {
+            return pairs.map { row("pair/\($0.spec.id)", $0.frames) }
+        }
+        guard let cat = scope == .gugu ? gugu : tuantuan else { return [] }
+        let keys = cat.spec.order + ["walk", "typing"].filter { !cat.spec.order.contains($0) }
+        return keys.compactMap { key in
+            cat.actions[key].map {
+                row("\(cat.spec.id)/\(key)", $0, condition: key == "typing" ? "你打字时触发" : nil)
+            }
+        }
+    }
+
+    func panelAllowAutomatic(_ id: String, _ enabled: Bool) {
+        if enabled { disabledAutomatic.remove(id) } else { disabledAutomatic.insert(id) }
+        settings.set(disabledAutomatic.sorted(), forKey: "disabledAutomatic")
+    }
+
+    var panelClips: [String] { clipboard.items }
+    func panelCopy(_ value: String) -> Bool {
+        guard let index = clipboard.items.firstIndex(of: value) else { return false }
+        clipboard.copyBack(index)
         return true
     }
 
-    func makeMenu() -> NSMenu {
+    var panelSize: Int { Int((settings.double(forKey: "scale") * 100).rounded()) }
+    var panelPlacement: String { placement }
+    func panelSetSize(_ size: Int) {
+        settings.set(Double(size) / 100, forKey: "scale")
+        for cat in cats { cat.resize(); cat.savePosition() }
+        if let desk = keyboardDesk, desk.isVisible, let cat = cats.first {
+            let frame = deskFrame(near: cat)
+            desk.setFrame(frame, display: true)
+            alignSeatedCat(frame)
+        }
+        if let pair = activePair {
+            let old = pairPanel.frame
+            let new = pair.size(scale: settings.double(forKey: "scale"))
+            pairPanel.setFrame(NSRect(x: old.midX - new.width / 2, y: old.minY,
+                                      width: new.width, height: new.height), display: true)
+            let start = pairStart
+            pairView.draw = { [weak self] ctx, bounds in
+                guard let self else { return }
+                pair.draw(in: ctx, bounds: bounds, t: self.now - start, scale: self.settings.double(forKey: "scale"))
+            }
+        }
+    }
+
+    func panelCatVisible(_ id: String) -> Bool {
+        guard let cat = cats.first(where: { $0.spec.id == id }) else { return false }
+        return activePair != nil || cat.panel.isVisible
+    }
+    func panelSetCatVisible(_ id: String, _ visible: Bool) {
+        guard let cat = cats.first(where: { $0.spec.id == id }) else { return }
+        if activePair != nil { endPair() }
+        if meeting != nil { meetingCancelled() }
+        if visible { show(cat) }
+        else {
+            cat.panel.orderOut(nil)
+            settings.set(true, forKey: "hidden-\(id)")
+        }
+    }
+
+    func panelOption(_ option: PanelOption) -> Bool { settings.bool(forKey: option.rawValue) }
+    func panelSetOption(_ option: PanelOption, _ enabled: Bool) {
+        settings.set(enabled, forKey: option.rawValue)
+        switch option {
+        case .autoSolo: nextSolo = now + Double.random(in: 60...120)
+        case .autoTogether: nextTogether = now + Double.random(in: 180...300)
+        case .autoQuiet: if !enabled && isQuiet && placement != "corner" { leaveQuiet() }
+        default: break
+        }
+    }
+
+    @objc private func openMainPanel(_ item: NSMenuItem) {
+        mainPanel.show(.actions, cats: item.representedObject as? PanelCats)
+    }
+    var panelPaused: Bool { paused }
+    var panelHasPair: Bool { activePair != nil || meeting != nil }
+    func panelSeparateCats() {
+        if meeting != nil { meetingCancelled() }
+        if activePair != nil { endPair() }
+    }
+
+    func makeMenu(scope: PanelCats? = nil) -> NSMenu {
         let menu = NSMenu()
         menu.delegate = self
-        func add(_ title: String, _ sel: Selector?, to m: NSMenu = menu, tag: Int = 0, rep: Any? = nil, on: Bool? = nil) -> NSMenuItem {
-            let item = NSMenuItem(title: title, action: sel, keyEquivalent: "")
-            item.target = sel == nil ? nil : self
+        func add(_ title: String, _ action: Selector?, to parent: NSMenu, tag: Int = 0, value: Any? = nil) -> NSMenuItem {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = action == nil ? nil : self
             item.tag = tag
-            item.representedObject = rep
-            if let on = on { item.state = on ? .on : .off }
-            m.addItem(item)
+            item.representedObject = value
+            parent.addItem(item)
             return item
         }
-        /// A small grey title that groups the items below it.
-        func header(_ title: String, in m: NSMenu) {
-            if #available(macOS 14.0, *) { m.addItem(.sectionHeader(title: title)) }
-            else {
-                let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-                item.attributedTitle = NSAttributedString(string: title, attributes: [.font: NSFont.boldSystemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor])
-                m.addItem(item)
-            }
+        if scope == nil, let title = updater.readyTitle {
+            let update = add(title, #selector(installUpdate), to: menu)
+            update.image = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(paletteColors: [.systemGreen]))
+            menu.addItem(.separator())
         }
-        func sub(_ title: String, _ build: (NSMenu) -> Void) {
-            let item = add(title, #selector(noop))
-            let m = NSMenu()
-            build(m)
-            item.submenu = m
-        }
-        _ = add(isQuiet ? "赛博儿的 · 安静中 zzz" : (paused ? "赛博儿的 · 已暂停" : "赛博儿的"), nil)
-        menu.addItem(.separator())
-
-        // Tools
-        header("小工具", in: menu)
-        let n = todos.openCount
-        _ = add(n > 0 ? "📝 待办（\(n)）…" : "📝 待办…", #selector(openTodos))
-        let quick = add("✏️ 记一笔", #selector(openQuickNote))
-        quick.keyEquivalent = " "
-        quick.keyEquivalentModifierMask = [.option]
-        sub("📋 剪贴板历史") { m in
-            if clipboard.items.isEmpty { _ = add("还没有复制过文字", nil, to: m) }
-            for (i, c) in clipboard.items.enumerated() {
-                var line = c.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespaces)
-                if line.count > 36 { line = String(line.prefix(36)) + "…" }
-                _ = add(line, #selector(copyClip(_:)), to: m, tag: i)
+        let note = add("记一笔", #selector(openQuickNote), to: menu)
+        note.keyEquivalent = " "
+        note.keyEquivalentModifierMask = [.option]
+        _ = add("待办", #selector(openTodos), to: menu)
+        let clips = NSMenu()
+        add("剪贴板历史", nil, to: menu).submenu = clips
+        if clipboard.items.isEmpty {
+            _ = add("还没有复制过文字", nil, to: clips)
+        } else {
+            for (i, value) in clipboard.items.enumerated() {
+                let line = value.split(whereSeparator: \.isNewline).joined(separator: " ")
+                let label = line.count > 36 ? String(line.prefix(36)) + "…" : line
+                _ = add(label, #selector(copyClip(_:)), to: clips, tag: i)
             }
-            if !clipboard.items.isEmpty { m.addItem(.separator()); _ = add("清空记录", #selector(clearClips), to: m) }
+            clips.addItem(.separator())
+            _ = add("清空记录", #selector(clearClips), to: clips)
         }
         menu.addItem(.separator())
-
-        // Cats
-        header("让它们做点什么", in: menu)
-        for (i, cat) in cats.enumerated() {
-            sub("🐱 " + cat.spec.name) { m in
-                for key in cat.spec.order where cat.actions[key] != nil {
-                    _ = add(cat.spec.actions[key]!.label, #selector(playAction(_:)), to: m, tag: i, rep: key)
+        _ = add("打开主面板", #selector(openMainPanel(_:)), to: menu, value: scope)
+        if keyboardMirrorEnabled {
+            let switches = NSMenu()
+            add("打字交班", nil, to: menu).submenu = switches
+            switches.autoenablesItems = false
+            for actor in KeyboardMirror.Typist.allCases {
+                let item = add("换\(actor.title)", #selector(selectKeyboardActor(_:)), to: switches, value: actor.rawValue)
+                item.state = keyboardRequestedCat == actor ? .on : .off
+                item.isEnabled = panelCatVisible(actor.rawValue)
+            }
+            if scope != nil {
+                let themes = NSMenu()
+                add("键盘配色", nil, to: menu).submenu = themes
+                for theme in KeyboardMirror.Theme.allCases {
+                    let item = add(theme.title, #selector(chooseKeyboardTheme(_:)), to: themes, value: theme)
+                    item.state = keyboardTheme == theme ? .on : .off
                 }
-                if cat.actions["walk"] != nil { _ = add("散步", #selector(strollCat(_:)), to: m, tag: i) }
-            }
-        }
-        if !pairs.isEmpty {
-            sub("💞 一起") { m in
-                for (i, g) in pairGroups.enumerated() { _ = add(g.label, #selector(playPair(_:)), to: m, tag: i) }
+                _ = add("关闭逐键同步", #selector(closeKeyboardDesk), to: menu)
             }
         }
         menu.addItem(.separator())
-
-        // Settings
-        sub("⚙️ 设置") { m in
-            header("外观", in: m)
-            let sizeItem = add("大小", #selector(noop), to: m)
-            let sizes = NSMenu()
-            for pct in [70, 85, 100, 125, 150] {
-                _ = add("\(pct)%" + (pct == 100 ? "（默认）" : ""), #selector(resize(_:)), to: sizes, tag: pct,
-                        on: abs(settings.double(forKey: "scale") * 100 - Double(pct)) < 1)
-            }
-            sizeItem.submenu = sizes
-            let placeItem = add("位置", #selector(noop), to: m)
-            let places = NSMenu()
-            for (key, title) in [("top", "总在最前"), ("behind", "不置顶（会被窗口挡住）"), ("corner", "藏在角落睡觉")] {
-                _ = add(title, #selector(setPlacement(_:)), to: places, rep: key, on: placement == key)
-            }
-            placeItem.submenu = places
-            for (i, cat) in cats.enumerated() {
-                _ = add("显示\(cat.spec.name)", #selector(toggleCat(_:)), to: m, tag: i, on: cat.panel.isVisible || activePair != nil)
-            }
-            m.addItem(.separator())
-            header("猫咪自己的小动作", in: m)
-            _ = add("偶尔自己散步、凑一起", #selector(toggleStrolls), to: m, on: settings.bool(forKey: "strolls"))
-            _ = add("我打字时，它们轮流敲电脑", #selector(toggleTypeAlong), to: m, on: typeAlong)
-            _ = add("拖到半空松手会跳下来", #selector(toggleGravity), to: m, on: settings.bool(forKey: "gravity"))
-            _ = add("全屏 / 开会时自动安静", #selector(toggleAutoQuiet), to: m, on: autoQuiet)
-            m.addItem(.separator())
-            header("鼠标和键盘", in: m)
-            m.addItem(input.menuItem())
-            m.addItem(.separator())
-            _ = add("玩法：单击互动 · 拖动搬家 · ⌥空格 记一笔", nil, to: m)
+        if scope == nil, updater.readyTitle == nil {
+            let check = add("检查更新", #selector(checkForUpdates), to: menu)
+            check.isEnabled = updater.canCheck
         }
-        menu.addItem(.separator())
-        _ = add(paused ? "▶️ 继续活动" : "⏸ 暂停活动", #selector(togglePause))
-        _ = add("🏠 把两只猫叫回右下角", #selector(resetPositions))
-        menu.addItem(.separator())
-        _ = add("退出", #selector(quit))
+        _ = add("退出", #selector(quit), to: menu)
         return menu
     }
     func menuWillOpen(_ menu: NSMenu) { menuOpen = true }
     func menuDidClose(_ menu: NSMenu) { menuOpen = false }
 
-    @objc private func noop() {}
+    @objc func checkForUpdates() {
+        updater.check(manual: true)
+        mainPanel.show(.actions)
+    }
+
+    @objc func installUpdate() {
+        if updater.install() { NSApp.terminate(nil) }
+    }
+
     @objc private func openStatusMenu() {
         guard let b = status.button else { return }
         makeMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: b.bounds.minY - 3), in: b)
@@ -1448,42 +1884,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         cat.keepOnScreen(); cat.panel.orderFrontRegardless()
         settings.set(false, forKey: "hidden-\(cat.spec.id)")
     }
-    @objc private func playAction(_ s: NSMenuItem) {
-        if paused { togglePause() }
-        let cat = cats[s.tag]; show(cat); cat.play(s.representedObject as! String)
-    }
-    @objc private func strollCat(_ s: NSMenuItem) { if paused { togglePause() }; show(cats[s.tag]); cats[s.tag].stroll() }
-    /// Menu entries: one per group, in manifest order; each plays a random variant.
-    private var pairGroups: [(key: String, label: String)] {
-        var seen = Set<String>(), out: [(key: String, label: String)] = []
-        for p in pairs {
-            let key = p.spec.group ?? p.spec.id
-            if seen.insert(key).inserted { out.append((key, p.spec.label)) }
-        }
-        return out
-    }
-    private func randomVariant(_ key: String) -> Pair? { pairs.filter { ($0.spec.group ?? $0.spec.id) == key }.randomElement() }
-    @objc private func playPair(_ s: NSMenuItem) {
-        if paused { togglePause() }
-        if activePair != nil { endPair() }
-        if let p = randomVariant(pairGroups[s.tag].key) { startPair(p) }
-    }
-    @objc private func toggleGravity() { settings.set(!settings.bool(forKey: "gravity"), forKey: "gravity") }
-    @objc private func toggleStrolls() { settings.set(!settings.bool(forKey: "strolls"), forKey: "strolls") }
-    @objc private func toggleCat(_ s: NSMenuItem) {
-        let cat = cats[s.tag]
-        if cat.panel.isVisible { cat.panel.orderOut(nil); settings.set(true, forKey: "hidden-\(cat.spec.id)") } else { show(cat) }
-    }
-    @objc private func resize(_ s: NSMenuItem) {
-        settings.set(Double(s.tag) / 100, forKey: "scale")
-        for cat in cats { cat.resize(); cat.savePosition() }
-    }
-    @objc private func togglePause() {
+    func togglePause() {
         let real = ProcessInfo.processInfo.systemUptime
         if paused { pausedTotal += real - pauseAt } else { pauseAt = real }
         paused.toggle()
     }
-    @objc private func resetPositions() {
+    func resetPositions() {
+        suspendKeyboardDesk()
+        settings.removeObject(forKey: DeskPlacement.positionKey)
         if placement == "corner" { settings.set("top", forKey: "placement"); pairPanel.level = normalLevel }
         if isQuiet { leaveQuiet() }
         let vis = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
@@ -1496,16 +1904,27 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
     @objc private func screensChanged() {
+        if let desk = keyboardDesk, desk.isVisible, let cat = cats.first {
+            let frame = deskFrame(near: cat)
+            desk.setFrame(frame, display: true)
+            alignSeatedCat(frame)
+        }
         if isQuiet { enterQuiet(); return }
-        for cat in cats { cat.keepOnScreen(); cat.savePosition() }
+        for cat in cats where !keyboardMirrorHides(cat) { cat.keepOnScreen(); cat.savePosition() }
     }
     @objc private func quit() { NSApp.terminate(nil) }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         for cat in cats { show(cat) }
         return true
     }
-    func applicationWillTerminate(_ notification: Notification) { for cat in cats { cat.savePosition() }; input.stop() }
+    func applicationWillTerminate(_ notification: Notification) {
+        for cat in cats { cat.savePosition() }
+        keyboardMirror.stop()
+        input.stop()
+    }
 }
+
+handleUpdateHelper(CommandLine.arguments)
 
 let app = NSApplication.shared
 let controller = AppController()

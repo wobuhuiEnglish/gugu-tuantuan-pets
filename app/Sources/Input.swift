@@ -6,8 +6,8 @@ import IOKit.hid
 /// - Mouse wheel scrolls the classic (Windows) way while the trackpad keeps natural scrolling.
 /// - Mouse side buttons 4/5 run a chosen action.
 /// - External keyboards: Ctrl→Command, Win→Option, Alt→Control (via hidutil, built-in keyboard untouched).
-/// - Alt+Tab opens the macOS app switcher with native Alt or with the optional external-keyboard remap.
-/// - Alt+Space opens Spotlight using the same Alt mapping.
+/// - Physical Alt+Tab opens the macOS app switcher independently of the modifier mapping.
+/// - Physical Alt+Space opens Spotlight independently of the modifier mapping.
 /// Everything except the key remap needs the Accessibility permission, asked for only when one is turned on.
 final class InputTweaks: NSObject {
     enum SideAction: String, CaseIterable {
@@ -25,14 +25,43 @@ final class InputTweaks: NSObject {
         }
     }
 
+    struct PhysicalModifiers<Device: Hashable> {
+        private var pressed: [Device: Set<UInt32>] = [:]
+
+        private var usages: Set<UInt32> { Set(pressed.values.joined()) }
+        private static var altUsages: Set<UInt32> { [0xE2, 0xE6] }
+        private static var shiftUsages: Set<UInt32> { [0xE1, 0xE5] }
+
+        var altHeld: Bool { !usages.isDisjoint(with: Self.altUsages) }
+        var shiftHeld: Bool { !usages.isDisjoint(with: Self.shiftUsages) }
+        var altOnly: Bool { altHeld && usages.isSubset(of: Self.altUsages) }
+        var canStartSwitcher: Bool { altHeld && usages.isSubset(of: Self.altUsages.union(Self.shiftUsages)) }
+
+        mutating func update(device: Device, usage: UInt32, isDown: Bool) {
+            if isDown {
+                pressed[device, default: []].insert(usage)
+            } else {
+                pressed[device]?.remove(usage)
+                if pressed[device]?.isEmpty == true { pressed.removeValue(forKey: device) }
+            }
+        }
+
+        mutating func remove(device: Device) {
+            pressed.removeValue(forKey: device)
+        }
+    }
+
     private let settings = UserDefaults.standard
     private var tap: CFMachPort?
     private var tapSource: CFRunLoopSource?
     private var tapLoop: CFRunLoop?
+    private var tapStopped: DispatchSemaphore?
     private var hid: IOHIDManager?
     private let switchLock = NSLock()
-    private var switchModifier: CGEventFlags? // Command is being held on the user's behalf
+    private var switcherActive = false
+    private var switcherTabHeld = false
     private var spotlightSpaceHeld = false
+    private var physicalModifiers = PhysicalModifiers<IOHIDDevice>()
     private var permissionTimer: Timer?
 
     var mouseClassic: Bool { settings.bool(forKey: "input.mouseClassic") }
@@ -44,72 +73,61 @@ final class InputTweaks: NSObject {
     private var needsTap: Bool { mouseClassic || needsKeyboardTap || side(4) != .none || side(5) != .none }
 
     func start() {
-        applyKeyRemap()
         watchKeyboards()
+        if keyRemap { _ = applyKeyRemap(true) }
         if needsTap { startTap(prompt: false) }
     }
 
-    // MARK: Menu
+    // MARK: Settings
 
-    func menuItem() -> NSMenuItem {
-        let root = NSMenuItem(title: "🖱 滚轮、侧键、外接键盘…", action: nil, keyEquivalent: "")
-        let m = NSMenu()
-        func add(_ title: String, _ sel: Selector?, to menu: NSMenu = m, rep: Any? = nil, on: Bool? = nil) -> NSMenuItem {
-            let item = NSMenuItem(title: title, action: sel, keyEquivalent: "")
-            item.target = sel == nil ? nil : self
-            item.representedObject = rep
-            if let on = on { item.state = on ? .on : .off }
-            menu.addItem(item)
-            return item
-        }
-        _ = add("鼠标滚轮用传统方向（触控板不变）", #selector(toggleMouse), on: mouseClassic)
-        for n in [4, 5] {
-            let item = add("鼠标侧键 \(n)：\(side(n).title)", nil)
-            let choices = NSMenu()
-            for a in SideAction.allCases {
-                _ = add(a.title, #selector(setSide(_:)), to: choices, rep: "\(n):\(a.rawValue)", on: side(n) == a)
-            }
-            item.submenu = choices
-            item.action = #selector(noop); item.target = self
-        }
-        m.addItem(.separator())
-        _ = add("外接键盘：Ctrl→⌘  Win→⌥  Alt→⌃", #selector(toggleRemap), on: keyRemap)
-        _ = add("Alt+Tab 切换窗口", #selector(toggleAltTab), on: altTab)
-        _ = add("Alt+空格 打开聚焦搜索", #selector(toggleAltSpace), on: altSpace)
-        let needsAccessibility = needsTap && !AXIsProcessTrusted()
-        let needsInputMonitoring = needsKeyboardTap && !CGPreflightListenEventAccess()
-        if needsAccessibility || needsInputMonitoring { m.addItem(.separator()) }
-        if needsAccessibility {
-            _ = add("⚠️ 需要“辅助功能”权限才能生效…", #selector(openPrivacy))
-        }
-        if needsInputMonitoring {
-            _ = add("⚠️ 键盘快捷键需要“输入监控”权限…", #selector(openInputMonitoring))
-        }
-        root.submenu = m
-        return root
-    }
+    var needsAccessibilityPermission: Bool { needsTap && !AXIsProcessTrusted() }
+    var needsInputMonitoringPermission: Bool { needsKeyboardTap && !CGPreflightListenEventAccess() }
 
-    @objc private func noop() {}
-    @objc private func toggleMouse() { settings.set(!mouseClassic, forKey: "input.mouseClassic"); refreshTap() }
-    @objc private func toggleAltTab() { settings.set(!altTab, forKey: "input.altTab"); refreshTap() }
-    @objc private func toggleAltSpace() { settings.set(!altSpace, forKey: "input.altSpace"); refreshTap() }
-    @objc private func setSide(_ s: NSMenuItem) {
-        guard let v = s.representedObject as? String else { return }
-        let parts = v.split(separator: ":")
-        settings.set(String(parts[1]), forKey: "input.side\(parts[0])")
+    func setMouseClassic(_ enabled: Bool) {
+        guard mouseClassic != enabled else { return }
+        settings.set(enabled, forKey: "input.mouseClassic")
         refreshTap()
     }
-    @objc private func toggleRemap() {
-        settings.set(!keyRemap, forKey: "input.keyRemap")
-        applyKeyRemap()
-        if needsKeyboardTap { refreshTap() }
+
+    func setAltTab(_ enabled: Bool) {
+        guard altTab != enabled else { return }
+        settings.set(enabled, forKey: "input.altTab")
+        refreshTap()
     }
-    @objc private func openPrivacy() {
+
+    func setAltSpace(_ enabled: Bool) {
+        guard altSpace != enabled else { return }
+        settings.set(enabled, forKey: "input.altSpace")
+        refreshTap()
+    }
+
+    func setSide(_ n: Int, _ action: SideAction) {
+        guard (n == 4 || n == 5), side(n) != action else { return }
+        settings.set(action.rawValue, forKey: "input.side\(n)")
+        refreshTap()
+    }
+
+    func applyExternalKeyMapping(_ enabled: Bool) -> String {
+        let result = applyKeyRemap(enabled)
+        let keepEnabled = enabled ? result.succeeded > 0 || keyRemap : result.failed > 0 && keyRemap
+        if keyRemap != keepEnabled {
+            settings.set(keepEnabled, forKey: "input.keyRemap")
+        }
+        if result.succeeded == 0 && result.failed == 0 {
+            return enabled ? "没有检测到可修改的外接键盘，请连接后再试" : "已关闭键位修改，目前没有外接键盘"
+        }
+        let verb = enabled ? "应用" : "恢复"
+        if result.failed == 0 { return enabled ? "已应用到外接键盘" : "已恢复外接键盘默认键位" }
+        if result.succeeded > 0 { return "已\(verb)部分键盘，其余键盘请重新连接后再试" }
+        return "\(verb)失败，请重新连接外接键盘后再试"
+    }
+
+    func openPrivacy() {
         _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
     }
 
-    @objc private func openInputMonitoring() {
+    func openInputMonitoring() {
         _ = CGRequestListenEventAccess()
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent")!)
     }
@@ -143,7 +161,7 @@ final class InputTweaks: NSObject {
         var types: [CGEventType] = []
         if mouseClassic { types.append(.scrollWheel) }
         if side(4) != .none || side(5) != .none { types += [.otherMouseDown, .otherMouseUp] }
-        if needsKeyboardTap && keyboard { types += [.keyDown, .keyUp, .flagsChanged] }
+        if needsKeyboardTap && keyboard { types += [.keyDown, .keyUp] }
         guard !types.isEmpty else { return }
         let mask = types.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << $1.rawValue) }
         let me = Unmanaged.passUnretained(self).toOpaque()
@@ -158,15 +176,24 @@ final class InputTweaks: NSObject {
         tapSource = source
         // Keep the input hook independent of animation rendering.
         let started = DispatchSemaphore(value: 0)
+        let stopped = DispatchSemaphore(value: 0)
+        tapStopped = stopped
+        let watchPhysicalModifiers = needsKeyboardTap && keyboard
         let thread = Thread {
-            let loop = CFRunLoopGetCurrent()
+            let loop = CFRunLoopGetCurrent()!
             CFRunLoopAddSource(loop, source, .commonModes)
+            let physicalKeyboardMonitor = watchPhysicalModifiers ? self.startPhysicalKeyboardMonitor(on: loop) : nil
             self.tapLoop = loop
             CFRunLoopPerformBlock(loop, CFRunLoopMode.defaultMode.rawValue) {
                 CGEvent.tapEnable(tap: port, enable: true)
                 started.signal()
             }
             CFRunLoopRun()
+            if let physicalKeyboardMonitor {
+                IOHIDManagerUnscheduleFromRunLoop(physicalKeyboardMonitor, loop, CFRunLoopMode.defaultMode.rawValue)
+                IOHIDManagerClose(physicalKeyboardMonitor, 0)
+            }
+            stopped.signal()
         }
         thread.name = "CatPets.input"
         thread.qualityOfService = .userInteractive
@@ -180,15 +207,19 @@ final class InputTweaks: NSObject {
         if let port = tap { CGEvent.tapEnable(tap: port, enable: false) }
         if let source = tapSource { CFRunLoopSourceInvalidate(source) }
         if let loop = tapLoop { CFRunLoopStop(loop) }
+        tapStopped?.wait()
+        tapStopped = nil
         tap = nil
         tapSource = nil
         tapLoop = nil
         switchLock.lock()
         spotlightSpaceHeld = false
-        if switchModifier != nil {
-            switchModifier = nil
-            postCommand(down: false, proxy: nil)
+        physicalModifiers = PhysicalModifiers()
+        if switcherTabHeld {
+            postSwitcherTab(down: false, proxy: nil)
+            switcherTabHeld = false
         }
+        finishSwitcherIfAltReleased()
         switchLock.unlock()
     }
 
@@ -203,14 +234,8 @@ final class InputTweaks: NSObject {
         if event.getIntegerValueField(.eventSourceUserData) == marker { return Unmanaged.passUnretained(event) }
         switch type {
         case .scrollWheel:
-            // Trackpads (and Magic Mouse) send continuous scrolling; a wheel mouse sends line steps.
-            if mouseClassic, event.getIntegerValueField(.scrollWheelEventIsContinuous) == 0, naturalScrolling {
-                for (d, p, f) in [(CGEventField.scrollWheelEventDeltaAxis1, CGEventField.scrollWheelEventPointDeltaAxis1, CGEventField.scrollWheelEventFixedPtDeltaAxis1),
-                                  (.scrollWheelEventDeltaAxis2, .scrollWheelEventPointDeltaAxis2, .scrollWheelEventFixedPtDeltaAxis2)] {
-                    event.setIntegerValueField(d, value: -event.getIntegerValueField(d))
-                    event.setIntegerValueField(p, value: -event.getIntegerValueField(p))
-                    event.setDoubleValueField(f, value: -event.getDoubleValueField(f))
-                }
+            if mouseClassic, let flipped = Self.reversedWheel(event) {
+                return Unmanaged.passRetained(flipped)
             }
         case .otherMouseDown, .otherMouseUp:
             // Button numbers start at 0: 3 is the "back" side button (4), 4 the "forward" one (5).
@@ -219,23 +244,64 @@ final class InputTweaks: NSObject {
                 if type == .otherMouseDown { DispatchQueue.main.async { self.run(self.side(n)) } }
                 return nil
             }
-        case .keyDown, .keyUp, .flagsChanged:
+        case .keyDown, .keyUp:
             if altSpace && handleSpotlight(type, event: event, proxy: proxy) { return nil }
-            if altTab { applySwitcher(type, event: event, proxy: proxy) }
+            if altTab && handleSwitcher(type, event: event, proxy: proxy) { return nil }
         default: break
         }
         return Unmanaged.passUnretained(event)
     }
 
-    private var naturalScrolling: Bool {
-        (UserDefaults.standard.object(forKey: "com.apple.swipescrolldirection") as? Bool) ?? true
+    static func reversedWheel(_ event: CGEvent) -> CGEvent? {
+        // Rebuild discrete wheel events so macOS derives consistent point and fixed-point deltas.
+        guard event.getIntegerValueField(.scrollWheelEventIsContinuous) == 0,
+              let axis1 = Int32(exactly: event.getIntegerValueField(.scrollWheelEventDeltaAxis1)),
+              let axis2 = Int32(exactly: event.getIntegerValueField(.scrollWheelEventDeltaAxis2)),
+              axis1 != .min, axis2 != .min,
+              let flipped = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 2,
+                                    wheel1: -axis1, wheel2: -axis2, wheel3: 0) else { return nil }
+        flipped.timestamp = event.timestamp
+        flipped.location = event.location
+        flipped.flags = event.flags
+        return flipped
     }
 
-    static func shortcutModifier(remapped: Bool, flags: CGEventFlags) -> CGEventFlags? {
-        let modifier: CGEventFlags = remapped ? .maskControl : .maskAlternate
-        let other: CGEventFlags = remapped ? .maskAlternate : .maskControl
-        guard flags.contains(modifier), !flags.contains(other), !flags.contains(.maskCommand) else { return nil }
-        return modifier
+    private func startPhysicalKeyboardMonitor(on loop: CFRunLoop) -> IOHIDManager? {
+        let manager = IOHIDManagerCreate(kCFAllocatorDefault, 0)
+        IOHIDManagerSetDeviceMatching(manager, [
+            kIOHIDDeviceUsagePageKey: kHIDPage_GenericDesktop,
+            kIOHIDDeviceUsageKey: kHIDUsage_GD_Keyboard
+        ] as CFDictionary)
+        // These driver values carry the original usages before macOS applies modifier mappings.
+        let modifierUsages = (0xE0...0xE7).map { usage in
+            [kIOHIDElementUsagePageKey: Int(kHIDPage_KeyboardOrKeypad), kIOHIDElementUsageKey: usage]
+        }
+        IOHIDManagerSetInputValueMatchingMultiple(manager, modifierUsages as CFArray)
+        let context = Unmanaged.passUnretained(self).toOpaque()
+        IOHIDManagerRegisterInputValueCallback(manager, { context, result, _, value in
+            guard result == kIOReturnSuccess, let context else { return }
+            let element = IOHIDValueGetElement(value)
+            let usage = IOHIDElementGetUsage(element)
+            guard IOHIDElementGetUsagePage(element) == kHIDPage_KeyboardOrKeypad,
+                  (0xE0...0xE7).contains(usage) else { return }
+            let device = IOHIDElementGetDevice(element)
+            let owner = Unmanaged<InputTweaks>.fromOpaque(context).takeUnretainedValue()
+            owner.switchLock.lock()
+            owner.physicalModifiers.update(device: device, usage: usage, isDown: IOHIDValueGetIntegerValue(value) != 0)
+            owner.finishSwitcherIfAltReleased()
+            owner.switchLock.unlock()
+        }, context)
+        IOHIDManagerRegisterDeviceRemovalCallback(manager, { context, _, _, device in
+            guard let context else { return }
+            let owner = Unmanaged<InputTweaks>.fromOpaque(context).takeUnretainedValue()
+            owner.switchLock.lock()
+            owner.physicalModifiers.remove(device: device)
+            owner.finishSwitcherIfAltReleased()
+            owner.switchLock.unlock()
+        }, context)
+        guard IOHIDManagerOpen(manager, 0) == kIOReturnSuccess else { return nil }
+        IOHIDManagerScheduleWithRunLoop(manager, loop, CFRunLoopMode.defaultMode.rawValue)
+        return manager
     }
 
     private func handleSpotlight(_ type: CGEventType, event: CGEvent, proxy: CGEventTapProxy) -> Bool {
@@ -250,39 +316,59 @@ final class InputTweaks: NSObject {
         }
         guard type == .keyDown,
               event.getIntegerValueField(.keyboardEventAutorepeat) == 0,
-              event.flags.intersection([.maskShift, .maskSecondaryFn]).isEmpty,
-              Self.shortcutModifier(remapped: keyRemap, flags: event.flags) != nil else { return false }
+              physicalModifiers.altOnly else { return false }
         spotlightSpaceHeld = true
         pressKeys(CGKeyCode(kVK_Space), .maskCommand, proxy: proxy)
         return true
     }
 
-    private func applySwitcher(_ type: CGEventType, event: CGEvent, proxy: CGEventTapProxy) {
-        if type != .flagsChanged && event.getIntegerValueField(.keyboardEventKeycode) != 48 { return }
+    private func handleSwitcher(_ type: CGEventType, event: CGEvent, proxy: CGEventTapProxy) -> Bool {
+        guard event.getIntegerValueField(.keyboardEventKeycode) == kVK_Tab else { return false }
         switchLock.lock()
         defer { switchLock.unlock() }
 
-        var flags = event.flags
-        if type == .keyDown, switchModifier == nil,
-           let trigger = Self.shortcutModifier(remapped: keyRemap, flags: flags) {
-            switchModifier = trigger
-            postCommand(down: true, proxy: proxy)
+        if type == .keyUp {
+            guard switcherTabHeld else { return false }
+            postSwitcherTab(down: false, proxy: proxy)
+            switcherTabHeld = false
+            return true
         }
 
-        guard let trigger = switchModifier else { return }
-        if type == .flagsChanged && !flags.contains(trigger) {
-            switchModifier = nil
-            postCommand(down: false, proxy: proxy)
-            return
+        if event.getIntegerValueField(.keyboardEventAutorepeat) != 0 {
+            if switcherActive && switcherTabHeld {
+                postSwitcherTab(down: true, repeating: true, proxy: proxy)
+            }
+            return switcherTabHeld
         }
-        flags.remove(trigger)
-        flags.insert(.maskCommand)
-        event.flags = flags
+        guard physicalModifiers.canStartSwitcher else { return false }
+        if !switcherActive {
+            switcherActive = true
+            postCommand(down: true, proxy: proxy)
+        }
+        switcherTabHeld = true
+        postSwitcherTab(down: true, proxy: proxy)
+        return true
+    }
+
+    private func finishSwitcherIfAltReleased() {
+        guard switcherActive, !physicalModifiers.altHeld else { return }
+        switcherActive = false
+        postCommand(down: false, proxy: nil)
+    }
+
+    private func postSwitcherTab(down: Bool, repeating: Bool = false, proxy: CGEventTapProxy?) {
+        let source = CGEventSource(stateID: .hidSystemState)
+        guard let event = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_Tab), keyDown: down) else { return }
+        event.setIntegerValueField(.keyboardEventAutorepeat, value: repeating ? 1 : 0)
+        event.flags = switcherActive ? .maskCommand : []
+        if physicalModifiers.shiftHeld { event.flags.insert(.maskShift) }
+        event.setIntegerValueField(.eventSourceUserData, value: marker)
+        if let proxy { event.tapPostEvent(proxy) } else { event.post(tap: .cgSessionEventTap) }
     }
 
     private func postCommand(down: Bool, proxy: CGEventTapProxy?) {
         let src = CGEventSource(stateID: .hidSystemState)
-        guard let e = CGEvent(keyboardEventSource: src, virtualKey: 55, keyDown: down) else { return }
+        guard let e = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_Command), keyDown: down) else { return }
         e.type = .flagsChanged
         e.flags = down ? .maskCommand : []
         e.setIntegerValueField(.eventSourceUserData, value: marker)
@@ -323,8 +409,42 @@ final class InputTweaks: NSObject {
 
     // MARK: External keyboard modifiers (hidutil, no permission needed)
 
-    private struct Keyboard: Hashable { let vendor: Int; let product: Int }
-    private var keyboards = Set<Keyboard>()
+    private struct Keyboard: Hashable {
+        let vendor: Int
+        let product: Int
+        let location: Int?
+
+        var matching: [String: Int] {
+            var result = ["VendorID": vendor, "ProductID": product, "PrimaryUsagePage": 1, "PrimaryUsage": 6]
+            if let location, location != 0 { result["LocationID"] = location }
+            return result
+        }
+
+        init?(_ device: IOHIDDevice) {
+            func prop(_ key: String) -> Any? { IOHIDDeviceGetProperty(device, key as CFString) }
+            guard (prop("Built-In") as? Bool) != true,
+                  !["SPI", "FIFO"].contains(prop(kIOHIDTransportKey) as? String ?? ""),
+                  let vendor = prop(kIOHIDVendorIDKey) as? Int, vendor != 0x5ac,
+                  let product = prop(kIOHIDProductIDKey) as? Int else { return nil }
+            self.vendor = vendor
+            self.product = product
+            location = prop(kIOHIDLocationIDKey) as? Int
+        }
+    }
+
+    private struct KeyMapping: Hashable {
+        let source: Int64
+        let destination: Int64
+        var json: [String: Int64] {
+            ["HIDKeyboardModifierMappingSrc": source, "HIDKeyboardModifierMappingDst": destination]
+        }
+    }
+
+    private static let modifierPreset: Set<KeyMapping> = [
+        (0xE0, 0xE3), (0xE3, 0xE2), (0xE2, 0xE0), (0xE4, 0xE7), (0xE7, 0xE6), (0xE6, 0xE4)
+    ].reduce(into: []) { result, pair in
+        result.insert(KeyMapping(source: 0x700000000 + pair.0, destination: 0x700000000 + pair.1))
+    }
 
     private func watchKeyboards() {
         let m = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
@@ -332,44 +452,85 @@ final class InputTweaks: NSObject {
         let me = Unmanaged.passUnretained(self).toOpaque()
         IOHIDManagerRegisterDeviceMatchingCallback(m, { info, _, _, device in
             let me = Unmanaged<InputTweaks>.fromOpaque(info!).takeUnretainedValue()
-            me.keyboardAttached(device)
+            guard let keyboard = Keyboard(device), me.keyRemap else { return }
+            // Give the matching event service time to register.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak me] in
+                guard let me, me.keyRemap else { return }
+                _ = me.setMapping(for: keyboard, enabled: true)
+            }
         }, me)
         IOHIDManagerScheduleWithRunLoop(m, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
         IOHIDManagerOpen(m, IOOptionBits(kIOHIDOptionsTypeNone))
         hid = m
     }
 
-    private func keyboardAttached(_ device: IOHIDDevice) {
-        func prop(_ k: String) -> Any? { IOHIDDeviceGetProperty(device, k as CFString) }
-        if (prop("Built-In") as? Bool) == true { return }
-        if let transport = prop(kIOHIDTransportKey) as? String, ["SPI", "FIFO"].contains(transport) { return }   // internal keyboards
-        guard let v = prop(kIOHIDVendorIDKey) as? Int, let p = prop(kIOHIDProductIDKey) as? Int else { return }
-        if v == 0x5ac { return }   // Apple keyboards already have Mac keys
-        keyboards.insert(Keyboard(vendor: v, product: p))
-        // Let the keyboard finish connecting before setting its mapping.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.applyKeyRemap() }
+    private func applyKeyRemap(_ enabled: Bool) -> (succeeded: Int, failed: Int) {
+        guard let hid, let devices = IOHIDManagerCopyDevices(hid) as? Set<IOHIDDevice> else { return (0, 0) }
+        let keyboards = Set(devices.compactMap(Keyboard.init))
+        let changed = keyboards.filter { setMapping(for: $0, enabled: enabled) }.count
+        return (changed, keyboards.count - changed)
     }
 
-    private func applyKeyRemap(_ on: Bool? = nil) {
-        // HID usages: E0/E4 Ctrl, E2/E6 Alt, E3/E7 Win (Command on a Mac).
-        let pairs: [(Int, Int)] = [(0xE0, 0xE3), (0xE3, 0xE2), (0xE2, 0xE0), (0xE4, 0xE7), (0xE7, 0xE6), (0xE6, 0xE4)]
-        let mapping = (on ?? keyRemap)
-            ? "[" + pairs.map { "{\"HIDKeyboardModifierMappingSrc\":\(0x700000000 + $0.0),\"HIDKeyboardModifierMappingDst\":\(0x700000000 + $0.1)}" }.joined(separator: ",") + "]"
-            : "[]"
-        for k in keyboards {
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/usr/bin/hidutil")
-            p.arguments = ["property", "--matching", "{\"VendorID\":\(k.vendor),\"ProductID\":\(k.product)}",
-                           "--set", "{\"UserKeyMapping\":\(mapping)}"]
-            p.standardOutput = FileHandle.nullDevice
-            p.standardError = FileHandle.nullDevice
-            try? p.run()
+    private func setMapping(for keyboard: Keyboard, enabled: Bool) -> Bool {
+        guard let match = try? JSONSerialization.data(withJSONObject: keyboard.matching),
+              let matching = String(data: match, encoding: .utf8),
+              let old = readMapping(matching) else { return false }
+        let sources = Set(Self.modifierPreset.map(\.source))
+        let next = enabled ? old.filter { !sources.contains($0.source) }.union(Self.modifierPreset)
+                           : old.subtracting(Self.modifierPreset)
+        if next == old { return true }
+        let mappings = next.sorted { $0.source < $1.source }.map(\.json)
+        guard let json = try? JSONSerialization.data(withJSONObject: ["UserKeyMapping": mappings]),
+              let payload = String(data: json, encoding: .utf8),
+              runHID(matching, ["--set", payload]) != nil else { return false }
+        return readMapping(matching) == next
+    }
+
+    private func readMapping(_ matching: String) -> Set<KeyMapping>? {
+        guard let output = runHID(matching, ["--get", "UserKeyMapping"]) else { return nil }
+        // hidutil emits one value per matching event service. Avoid merging mappings from
+        // services with different settings, since --set would write the same value to all.
+        let entries = output.components(separatedBy: "UserKeyMapping")
+        let chunks = entries.dropFirst()
+        guard !chunks.isEmpty else { return nil }
+        var common: Set<KeyMapping>?
+        for chunk in chunks {
+            let src = #"HIDKeyboardModifierMappingSrc\s*=\s*(\d+)"#
+            let dst = #"HIDKeyboardModifierMappingDst\s*=\s*(\d+)"#
+            func usages(_ pattern: String) -> [Int64] {
+                guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+                return regex.matches(in: chunk, range: NSRange(chunk.startIndex..., in: chunk)).compactMap {
+                    Range($0.range(at: 1), in: chunk).flatMap { Int64(chunk[$0]) }
+                }
+            }
+            let source = usages(src), destination = usages(dst)
+            let value = chunk.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard source.count == destination.count,
+                  !source.isEmpty || value.hasPrefix("(null)") || value.hasPrefix("()") ||
+                    value.replacingOccurrences(of: #"\s"#, with: "", options: .regularExpression).hasPrefix("()") else { return nil }
+            let mapping = Set(zip(source, destination).map { KeyMapping(source: $0.0, destination: $0.1) })
+            if let common, common != mapping { return nil }
+            common = mapping
         }
+        return common
     }
 
-    /// Put external keyboards back to normal when quitting.
+    private func runHID(_ matching: String, _ arguments: [String]) -> String? {
+        let command = Process()
+        let output = Pipe()
+        command.executableURL = URL(fileURLWithPath: "/usr/bin/hidutil")
+        command.arguments = ["property", "--matching", matching] + arguments
+        command.standardOutput = output
+        command.standardError = FileHandle.nullDevice
+        do { try command.run() } catch { return nil }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        command.waitUntilExit()
+        return command.terminationStatus == 0 ? String(data: data, encoding: .utf8) : nil
+    }
+
+    /// Remove this preset from the connected keyboards when quitting.
     func stop() {
         stopTap()
-        if keyRemap { applyKeyRemap(false) }
+        if keyRemap { _ = applyKeyRemap(false) }
     }
 }

@@ -1,0 +1,38 @@
+[
+  {
+    "file": "f-0.png",
+    "width": 625,
+    "height": 545,
+    "footX": 312.5,
+    "cellX": 0,
+    "cellY": 0,
+    "bottom": 544
+  },
+  {
+    "file": "f-1.png",
+    "width": 625,
+    "height": 545,
+    "footX": 312.5,
+    "cellX": 0,
+    "cellY": 0,
+    "bottom": 544
+  },
+  {
+    "file": "f-2.png",
+    "width": 625,
+    "height": 545,
+    "footX": 312.5,
+    "cellX": 0,
+    "cellY": 0,
+    "bottom": 544
+  },
+  {
+    "file": "f-3.png",
+    "width": 625,
+    "height": 545,
+    "footX": 312.5,
+    "cellX": 0,
+    "cellY": 0,
+    "bottom": 544
+  }
+]
