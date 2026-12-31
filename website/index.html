@@ -283,51 +283,58 @@
     <div class="wrap">
       <div class="section-head">
         <h2 id="download-h">下载赛博儿的。<span class="muted">免费开源。</span></h2>
-        <p class="dl-status"><a class="link" href="https://github.com/wobuhuiEnglish/gugu-tuantuan-pets/releases" data-dl-releases>查看 GitHub 已发布版本</a></p>
       </div>
-      <div class="grid dl-layout">
-        <div class="span-6 dl-side">
-          <ul class="dl-list">
-            <li class="dl-row" data-dl-card="macos">
+      <div class="dl-layout">
+        <section class="dl-card dl-card--desktop" aria-labelledby="dl-desktop">
+          <h3 id="dl-desktop">桌面端</h3>
+          <ul class="dl-list" role="list">
+            <li class="dl-row dl-row--mac" data-dl-card="macos">
               <div class="dl-row__main">
-                <h3><img class="dl-row__ic ic-ink" src="assets/icons/apple.svg" alt="" width="24" height="24" loading="lazy">macOS 桌面版</h3>
-                <p class="dl-row__flag" data-dl-flag hidden>适合你这台设备</p>
-                <p class="dl-row__note" data-dl-note>Apple Silicon 与 Intel 通用，macOS 13 及以上</p>
-                <span class="dl-soon" data-dl-pending hidden>安装包暂未开放下载</span>
-                <div class="dl-row__files" data-dl-files hidden></div>
-                <div class="dl-row__mirrors" data-dl-mirrors hidden></div>
+                <div class="dl-row__name">
+                  <h4><img class="dl-row__ic ic-ink" src="assets/icons/apple.svg" alt="" width="24" height="24" loading="lazy">macOS 通用版</h4>
+                  <span class="dl-row__flag" data-dl-flag hidden>当前设备</span>
+                </div>
+                <p class="dl-row__note" data-dl-note>适配 Apple M 系列与 Intel 芯片，macOS 13 及以上</p>
               </div>
-            </li>
-            <li class="dl-row" data-dl-card="android">
-              <div class="dl-row__main">
-                <h3><img class="dl-row__ic" src="assets/icons/android.svg" alt="" width="24" height="24" loading="lazy">Android 手机版</h3>
-                <p class="dl-row__flag" data-dl-flag hidden>适合你这台设备</p>
-                <p class="dl-row__note" data-dl-note>Android 8.0 及以上，优先适配小米 HyperOS / MIUI</p>
-                <span class="dl-soon" data-dl-pending hidden>安装包暂未开放下载</span>
-                <div class="dl-row__files" data-dl-files hidden></div>
-                <div class="dl-row__mirrors" data-dl-mirrors hidden></div>
+              <a class="btn btn--primary dl-cta" data-dl-pkg hidden>下载 .pkg</a>
+              <div class="dl-links dl-row__extra">
+                <a class="link dl-link" data-dl-zip hidden>免安装 ZIP</a>
+                <a class="link dl-link" data-dl-releases hidden>历史版本</a>
               </div>
+              <p class="dl-row__note dl-row__extra" data-dl-pending hidden>安装包暂未开放下载</p>
+              <div class="dl-links dl-row__extra" data-dl-mirrors hidden></div>
             </li>
-            <li class="dl-row is-planned" data-dl-card="windows">
+            <li class="dl-row dl-row--planned">
               <div class="dl-row__main">
-                <h3><svg class="dl-row__ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="8" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><rect x="13" y="13" width="8" height="8" rx="1.5"/></svg>Windows 桌面版</h3>
-                <p class="dl-row__flag" data-dl-flag hidden>适合你这台设备</p>
-                <p class="dl-row__note">规划中，出包后会放在这里。</p>
-              </div>
-            </li>
-            <li class="dl-row is-planned" data-dl-card="ios">
-              <div class="dl-row__main">
-                <h3><img class="dl-row__ic ic-ink" src="assets/icons/apple.svg" alt="" width="24" height="24" loading="lazy">iPhone 与 iPad 版</h3>
-                <p class="dl-row__flag" data-dl-flag hidden>适合你这台设备</p>
-                <p class="dl-row__note">规划中。iOS 不支持常驻桌面的悬浮窗。</p>
+                <h4><svg class="dl-row__ic" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M3 3h8v8H3zm10 0h8v8h-8zM3 13h8v8H3zm10 0h8v8h-8z"/></svg>Windows 桌面版</h4>
+                <p class="dl-row__note">规划中 · 出包后会放在这里</p>
               </div>
             </li>
           </ul>
-        </div>
-        <div class="panel dl-visual span-6 start-7" role="img" aria-label="赛博儿的 App 图标，旁边谷谷和团团趴在圆垫子上">
-          <img class="dl-visual__icon" src="assets/img/app-icon-256.png" alt="" width="128" height="128" loading="lazy">
-          <img class="dl-visual__cats" src="assets/cats/pair/cushion/0.webp" alt="" width="420" height="291" loading="lazy">
-        </div>
+          <div class="dl-desktop-help">
+            <div>
+              <p>首次安装？</p>
+              <a class="link dl-link" href="#install">查看安装与权限指南</a>
+            </div>
+            <img src="assets/cats/pair/cushion/0.webp" alt="" width="420" height="291" loading="lazy">
+          </div>
+        </section>
+        <section class="dl-card dl-card--mobile" aria-labelledby="dl-mobile">
+          <h3 id="dl-mobile">移动端</h3>
+          <div class="dl-android" data-dl-card="android">
+            <h4><img class="dl-row__ic" src="assets/icons/android.svg" alt="" width="24" height="24" loading="lazy">Android 手机版</h4>
+            <div class="dl-qr" data-dl-qr hidden></div>
+            <p class="dl-row__note" data-dl-scan hidden>用安卓手机扫码下载</p>
+            <p class="dl-row__note" data-dl-note>适配 Android 8.0+，优先适配小米</p>
+            <a class="link dl-link dl-apk" data-dl-apk hidden>直接下载 Android APK</a>
+            <div class="dl-links" data-dl-mirrors hidden></div>
+            <p class="dl-row__note" data-dl-pending hidden>安装包暂未开放下载</p>
+          </div>
+          <div class="dl-ios dl-row--planned">
+            <h4><img class="dl-row__ic ic-ink" src="assets/icons/apple.svg" alt="" width="24" height="24" loading="lazy">iPhone / iPad</h4>
+            <p class="dl-row__note">iOS / iPadOS 暂不支持常驻桌面悬浮窗</p>
+          </div>
+        </section>
       </div>
     </div>
   </section>

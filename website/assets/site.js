@@ -1,4 +1,6 @@
-/* 赛博儿的官网交互：主题切换、首屏试玩舞台、动作展厅、下载配置。无依赖，纯原生。 */
+/* 赛博儿的官网交互：主题切换、首屏试玩舞台、动作展厅、下载配置。 */
+import qrcode from './qrcode.mjs';
+
 const FR = window.SBD_FRAMES;
 const CFG = window.SBD_DOWNLOAD || {};
 const root = document.documentElement;
@@ -295,38 +297,72 @@ function detectOS() {
   if (/Windows/i.test(ua)) return 'windows';
   return '';
 }
+function qrSvg(url) {
+  const qr = qrcode(0, 'H');
+  // The encoder takes byte strings. Preserve UTF-8 if a share URL contains non-ASCII text.
+  qr.addData(Array.from(new TextEncoder().encode(url), byte => String.fromCharCode(byte)).join(''));
+  qr.make();
+  const n = qr.getModuleCount();
+  const create = tag => document.createElementNS('http://www.w3.org/2000/svg', tag);
+  const svg = create('svg'), bg = create('rect'), path = create('path');
+  // Four clear modules on every edge; explicit black and white in both themes.
+  svg.setAttribute('viewBox', `-4 -4 ${n + 8} ${n + 8}`);
+  svg.setAttribute('role', 'img');
+  svg.setAttribute('aria-label', 'Android 安装包下载二维码');
+  bg.setAttribute('x', '-4'); bg.setAttribute('y', '-4');
+  bg.setAttribute('width', n + 8); bg.setAttribute('height', n + 8);
+  bg.setAttribute('fill', '#fff');
+  const runs = [];
+  for (let y = 0; y < n; y++) {
+    for (let x = 0; x < n; x++) {
+      if (!qr.isDark(y, x)) continue;
+      const start = x;
+      while (x + 1 < n && qr.isDark(y, x + 1)) x++;
+      const w = x - start + 1;
+      runs.push(`M${start} ${y}h${w}v1h-${w}z`);
+    }
+  }
+  path.setAttribute('d', runs.join(''));
+  path.setAttribute('shape-rendering', 'crispEdges');
+  path.setAttribute('fill', '#000');
+  svg.append(bg, path);
+  return svg;
+}
 function downloads() {
   const P = CFG.platforms || {};
   const os = detectOS();
   root.dataset.os = os;
   const version = p => [p.edition, `v${p.version}`].filter(Boolean).join(' · ');
-  const hasUrl = item => Boolean(item?.url?.trim());
-  const link = (item, label = item.label) => {
-    const a = document.createElement('a');
-    a.className = 'link dl-link';
-    a.href = item.url.trim();
-    a.textContent = label;
-    if (item.asset) a.title = item.asset;
-    return a;
+  const urlOf = item => {
+    const raw = item?.url?.trim();
+    if (!raw) return '';
+    try { return ['https:', 'http:'].includes(new URL(raw).protocol) ? raw : ''; }
+    catch { return ''; }
   };
+  const setLink = (a, item) => {
+    const url = urlOf(item);
+    if (url) a.href = url;
+    else a.removeAttribute('href');
+    a.hidden = !url;
+    if (item?.asset) a.title = item.asset;
+    return url;
+  };
+  const history = $('[data-dl-releases]');
+  setLink(history, { url: CFG.releasesUrl });
   const channels = {};
   Object.entries(P).forEach(([id, p]) => {
     const card = $(`[data-dl-card="${id}"]`);
     if (!card) return;
-    const files = p.files.filter(hasUrl);
-    const mirrors = (CFG.mirrors || []).filter(m => m.platform === id && hasUrl(m));
+    const files = p.files.filter(urlOf);
+    const mirrors = (CFG.mirrors || []).filter(m => m.platform === id && urlOf(m));
     channels[id] = files.length + mirrors.length;
-    $('[data-dl-note]', card).textContent = `${version(p)} · ${p.note}`;
-
-    const box = $('[data-dl-files]', card);
-    box.replaceChildren(...files.map(f => link(f)));
     $('[data-dl-pending]', card).hidden = Boolean(channels[id]);
-    if (hasUrl(p.legacy)) box.appendChild(link(p.legacy));
-    box.hidden = !box.childElementCount;
-
     const mbox = $('[data-dl-mirrors]', card);
     mbox.replaceChildren(...mirrors.map(m => {
-      const a = link(m, `国内网盘 · ${m.label}`);
+      const a = document.createElement('a');
+      a.className = 'link dl-link';
+      a.textContent = `国内网盘 · ${m.label}`;
+      setLink(a, m);
       if (m.code) {
         const code = document.createElement('small');
         code.textContent = `提取码 ${m.code}`;
@@ -335,12 +371,36 @@ function downloads() {
       return a;
     }));
     mbox.hidden = !mirrors.length;
-  });
-  $$('[data-dl-releases]').forEach(a => { if (CFG.releasesUrl) a.href = CFG.releasesUrl; });
-  $$('[data-dl-card]').forEach(card => {
-    const pick = Boolean(P[os]) && card.dataset.dlCard === os;
-    card.classList.toggle('is-pick', pick);
-    $('[data-dl-flag]', card).hidden = !pick;
+    const note = $('[data-dl-note]', card);
+    if (id === 'macos') {
+      note.textContent = `${version(p)} · ${p.note}`;
+      const pkg = $('[data-dl-pkg]', card);
+      setLink(pkg, files.find(f => f.kind === 'pkg'));
+      const zip = $('[data-dl-zip]', card);
+      setLink(zip, files.find(f => f.kind === 'zip'));
+      zip.parentElement.hidden = zip.hidden && history.hidden;
+      card.classList.toggle('is-pick', os === id);
+      $('[data-dl-flag]', card).hidden = os !== id;
+    } else if (id === 'android') {
+      note.textContent = p.note;
+      const apk = files.find(f => f.kind === 'apk');
+      const direct = $('[data-dl-apk]', card);
+      direct.textContent = `直接下载 Android APK（${version(p)}）`;
+      setLink(direct, apk);
+      const qrTarget = urlOf(mirrors[0] || apk);
+      if (qrTarget) {
+        const scan = $('[data-dl-scan]', card);
+        const tile = $('[data-dl-qr]', card);
+        try {
+          tile.replaceChildren(qrSvg(qrTarget));
+          tile.hidden = false;
+          scan.textContent = mirrors.length ? `扫码打开${mirrors[0].label}${mirrors[0].code ? ` · 提取码 ${mirrors[0].code}` : ''}` : '用安卓手机扫码下载';
+          scan.hidden = false;
+        } catch {
+          // A URL exceeding QR capacity should not hide working download links.
+        }
+      }
+    }
   });
   const btn = $('[data-dl-primary]'), meta = $('[data-dl-primary-meta]');
   const platform = os === 'android' ? '安卓版' : ' macOS 版';
